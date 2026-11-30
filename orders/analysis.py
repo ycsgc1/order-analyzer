@@ -24,8 +24,9 @@ class ItemResult:
     item: ReceiptItem
     variant: Variant | None = None
     how: str = ""                       # "linked" (owner's rule) or "auto" (same listing ID / name)
-    unit_cost: Decimal | None = None
+    unit_cost: Decimal | None = None      # None: not linked, or the product has no recipe yet
     cost_complete: bool = False
+    has_recipe: bool = False
 
     @property
     def total_cost(self):
@@ -116,8 +117,9 @@ class Analyzer:
             ir = ItemResult(it, variant, how)
             if variant:
                 vr = self.result_for(variant)
-                ir.unit_cost = vr.cost.total
-                ir.cost_complete = not vr.cost.warnings
+                ir.has_recipe = "no recipe" not in vr.flags
+                ir.unit_cost = vr.cost.total if ir.has_recipe else None
+                ir.cost_complete = ir.has_recipe and not vr.cost.warnings
                 if vr.package:
                     packages.append(vr.package)
             items.append(ir)
@@ -142,14 +144,18 @@ class Analyzer:
             else:
                 label = ir.item.title[:60]
             qty = f"{ir.item.quantity} × " if ir.item.quantity > 1 else ""
-            if ir.unit_cost is None:
+            if ir.variant is None:
                 b.lines.append(calc.Line(f"Cost: {label}", None, "not linked to a costed product yet"))
+            elif ir.unit_cost is None:
+                b.lines.append(calc.Line(f"Cost: {label}", None, "the product has no recipe yet"))
             else:
                 b.lines.append(calc.Line(f"Cost: {label}", -calc.cents(ir.total_cost),
                                          f"{qty}unit cost {calc.money(ir.unit_cost)}"))
         if any(ir.variant is None for ir in items):
             flags.append("item not linked")
-        elif any(not ir.cost_complete for ir in items):
+        if any(ir.variant and not ir.has_recipe for ir in items):
+            flags.append("no recipe")
+        elif any(ir.variant and not ir.cost_complete for ir in items):
             flags.append("cost incomplete")
 
         b.lines.append(calc.Line("Order kit", -self.ctx.kit.total, "goes in every order once"))

@@ -230,6 +230,13 @@ class AnalysisTests(TempData):
         self.assertEqual(lines["Listing renewal"], D("-0.40"))                 # 2 sold
         self.assertIn("fees estimated", res.flags)
 
+    def test_product_without_recipe_is_not_free(self):
+        RecipeRow.objects.all().delete()
+        res = analysis.Analyzer().order(Receipt.objects.get())
+        self.assertIsNone(res.items[0].unit_cost)
+        self.assertIn("no recipe", res.flags)
+        self.assertIsNone({ln.label: ln.amount for ln in res.breakdown.lines}["Cost: Minifig · 9 figs"])
+
     def test_unlinked_item_is_flagged(self):
         self.product.listing_id = None
         self.product.save()

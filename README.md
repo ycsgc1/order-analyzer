@@ -67,7 +67,7 @@ uv sync                                    # Python 3.12+; makes .venv
 uv run python manage.py migrate
 uv run python manage.py runserver 8766     # http://localhost:8766
 uv run python manage.py etsy_sync          # one Etsy pull (needs the Etsy page set up locally)
-uv run python manage.py test               # 35 tests: costing maths, recipes, export round-trip,
+uv run python manage.py test               # 37 tests: costing maths, recipes, export round-trip,
                                            # Etsy sign-in, sync, fee matching, pages
 ```
 

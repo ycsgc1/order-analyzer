@@ -38,7 +38,7 @@
       {% if ir.variant %}
         <p>→ <a href="{% url 'product' ir.variant.product.pk %}?v={{ ir.variant.pk }}">{{ ir.variant.product.name }} · {{ ir.variant.name }}</a>
           <span class="badge">{% if ir.how == "linked" %}your link{% else %}auto-matched{% endif %}</span>
-          unit cost {{ ir.unit_cost|money }}{% if not ir.cost_complete %} <span class="badge warn">incomplete</span>{% endif %}</p>
+          {% if ir.has_recipe %}unit cost {{ ir.unit_cost|money }}{% if not ir.cost_complete %} <span class="badge warn">incomplete</span>{% endif %}{% else %}<span class="badge warn">no recipe yet</span>{% endif %}</p>
       {% endif %}
       {% if ir.item.listing_id %}
       <details {% if not ir.variant %}open{% endif %}>
