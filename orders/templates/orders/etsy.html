@@ -1,0 +1,120 @@
+{% extends "costing/base.html" %}
+{% load costing_extras %}
+{% block title %}Etsy{% endblock %}
+{% block content %}
+<h1>Etsy</h1>
+<p class="lede">The connection that pulls your orders, payments and fees. It only reads; it can't change anything in the shop.</p>
+
+<section class="panel">
+  <h2>Connection</h2>
+  {% if conn.connected %}
+    <p><span class="ok">✓</span> Connected to <strong>{{ conn.shop_name|default:"your shop" }}</strong>{% if conn.shop_id %} (shop {{ conn.shop_id }}){% endif %} since {{ conn.connected_at|date:"M j, Y" }}.
+      {{ receipt_count }} order{{ receipt_count|pluralize }} pulled so far.</p>
+    <div class="row-actions">
+      <form method="post" action="{% url 'etsy_sync' %}">{% csrf_token %}<button class="btn primary">Sync now</button></form>
+      <form method="post" action="{% url 'etsy_connect' %}">{% csrf_token %}<button class="btn">Reconnect</button></form>
+      <form method="post" action="{% url 'etsy_disconnect' %}" data-confirm="Disconnect from Etsy? Orders already pulled stay.">{% csrf_token %}<button class="btn ghost">Disconnect</button></form>
+    </div>
+  {% else %}
+    <ol class="steps">
+      <li>
+        <strong>App keys.</strong>
+        {% if keys_from_env %}<span class="ok">✓</span> Set by the server's environment.
+        {% elif keys_set %}<span class="ok">✓</span> Saved. <details class="inline"><summary class="muted">Replace</summary>{% include "orders/_keys_form.html" %}</details>
+        {% else %}From your app on <a href="https://www.etsy.com/developers/your-apps" target="_blank" rel="noopener">Etsy's developer page ↗</a>: the keystring and the shared secret.
+          {% include "orders/_keys_form.html" %}{% endif %}
+      </li>
+      <li><strong>Callback URL.</strong> On that same Etsy app page, add this as a callback URL, exactly:
+        <code>{{ redirect_uri }}</code></li>
+      <li><strong>Connect.</strong> Etsy asks you to allow read-only access, then sends you back here.
+        <form method="post" action="{% url 'etsy_connect' %}" class="inline-form-row">{% csrf_token %}<button class="btn primary" {% if not keys_set %}disabled{% endif %}>Connect to Etsy</button></form>
+      </li>
+    </ol>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Sync settings</h2>
+  <form method="post" action="{% url 'etsy_settings' %}" class="stack inline-form">
+    {% csrf_token %}
+    <div><label for="pull_since">Pull orders from</label><input id="pull_since" type="date" name="pull_since" value="{{ conn.pull_since|date:'Y-m-d' }}">
+      <div class="helptext">Blank = the last 90 days. Later syncs only fetch what changed.</div></div>
+    <div><label for="every">Sync every (minutes)</label><input id="every" type="number" min="15" name="sync_every_minutes" value="{{ conn.sync_every_minutes }}"></div>
+    <div><label class="toggle"><input type="checkbox" name="repull"> Pull everything from that date again</label></div>
+    <div><button class="btn primary">Save</button></div>
+  </form>
+  {% if runs %}
+  <h3>Recent syncs</h3>
+  <div class="table-wrap">
+  <table class="data compact">
+    <thead><tr><th>Started</th><th>How</th><th>Result</th><th class="n">Orders</th><th class="n">Payments</th><th class="n">Ledger</th><th class="n">Listings</th><th>Notes</th></tr></thead>
+    <tbody>
+    {% for run in runs %}
+      <tr>
+        <td>{{ run.started|date:"M j, g:i a" }}</td>
+        <td>{{ run.trigger }}</td>
+        <td>{% if not run.finished %}running…{% elif run.ok %}<span class="ok">ok</span>{% else %}<span class="badge warn">failed</span>{% endif %}</td>
+        <td class="n">{{ run.receipts }}</td><td class="n">{{ run.payments }}</td><td class="n">{{ run.ledger }}</td><td class="n">{{ run.listings }}</td>
+        <td class="muted">{{ run.message|linebreaksbr }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No syncs yet. The sync service runs them; it starts the first one within a minute of connecting.</p>{% endif %}
+</section>
+
+<section class="panel" id="unlinked">
+  <h2>Order items not linked to a product</h2>
+  <p class="help">Link each Etsy listing to the costed variant it sells, once; every order from it then uses that cost.
+    For a listing with sizes, pick “Only Size: …” and link each size to its variant. Listings whose ID is on a product link themselves when there's one variant or the variant name matches the Etsy option.</p>
+  {% for listing_id, p in pending %}
+  <div class="item-block">
+    <p class="line-label"><strong>{{ p.title|truncatechars:90 }}</strong> <span class="muted">listing {{ listing_id }} · {{ p.count }} sold</span></p>
+    {% include "orders/_link_form.html" with listing_id=listing_id pairs=p.pairs %}
+  </div>
+  {% empty %}<p class="muted">{% if receipt_count %}Every order item is linked. ✓{% else %}No orders pulled yet.{% endif %}</p>{% endfor %}
+</section>
+
+<section class="panel" id="links">
+  <h2>Your links</h2>
+  {% if links %}
+  <div class="table-wrap">
+  <table class="data compact">
+    <thead><tr><th>Listing</th><th>Which items</th><th>Costed as</th><th></th></tr></thead>
+    <tbody>
+    {% for l in links %}
+      <tr>
+        <td>{{ l.listing_id }}</td>
+        <td>{{ l.match|default:"every item" }}</td>
+        <td><a href="{% url 'product' l.variant.product.pk %}?v={{ l.variant.pk }}">{{ l.variant.product.name }} · {{ l.variant.name }}</a></td>
+        <td><form method="post" action="{% url 'unlink' l.pk %}">{% csrf_token %}<button class="btn small ghost">Remove</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">None yet.</p>{% endif %}
+</section>
+
+<section class="panel">
+  <h2>Ledger check</h2>
+  <p class="help">What Etsy's payment ledger sends, grouped by type. Negative entries tied to an order whose type mentions a fee are counted as that order's actual fees; until an order has some, its fees are estimates.</p>
+  {% if ledger_types %}
+  <div class="table-wrap">
+  <table class="data compact">
+    <thead><tr><th>Ledger type</th><th>Refers to</th><th class="n">Entries</th><th class="n">Total</th></tr></thead>
+    <tbody>{% for t in ledger_types %}<tr><td>{{ t.ledger_type|default:"—" }}</td><td>{{ t.reference_type|default:"—" }}</td><td class="n">{{ t.n }}</td><td class="n">{{ t.total|money }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  <details><summary class="muted">Latest 40 entries</summary>
+  <div class="table-wrap">
+  <table class="data compact">
+    <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Refers to</th><th>Order</th><th class="n">Amount</th></tr></thead>
+    <tbody>{% for e in ledger_recent %}<tr><td>{{ e.created|date:"M j" }}</td><td>{{ e.ledger_type }}</td><td>{{ e.description }}</td><td>{{ e.reference_type }} {{ e.reference_id|default_if_none:"" }}</td><td>{% if e.receipt_id %}<a href="{% url 'order' e.receipt_id %}">{{ e.receipt_id }}</a>{% endif %}</td><td class="n">{{ e.amount|money }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  </details>
+  {% else %}<p class="muted">Nothing from the ledger yet.</p>{% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,10 @@
+# Data never goes in git: the database, photos, exports and the per-machine key.
+/data/
+*.sqlite3
+*.sqlite3-*
+.secret_key
+
+.venv/
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,202 @@
+"""Pulls orders, payments, ledger entries and listings from Etsy into the database.
+
+Each run picks up where the last one stopped (with a 2-day overlap), so it's safe to run as often as
+you like: everything is upserted by Etsy's own ids.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+from django.db import transaction
+from django.utils import timezone
+
+from .etsy import Client, EtsyError
+from .models import EtsyConnection, LedgerEntry, Listing, Payment, Receipt, ReceiptItem, SyncRun
+
+log = logging.getLogger("orders.sync")
+OVERLAP = timedelta(days=2)
+FIRST_PULL = timedelta(days=90)
+LEDGER_WINDOW = timedelta(days=30)
+CENT = Decimal("0.01")
+
+
+def money(m) -> Decimal | None:
+    """Etsy money object {"amount": 1299, "divisor": 100, "currency_code": "USD"} -> Decimal('12.99')."""
+    if not isinstance(m, dict) or m.get("amount") is None:
+        return None
+    return (Decimal(m["amount"]) / Decimal(m.get("divisor") or 1)).quantize(CENT)
+
+
+def stamp(v) -> datetime | None:
+    return datetime.fromtimestamp(int(v), tz=UTC) if v else None
+
+
+def save_receipt(r: dict) -> Receipt:
+    refunds = [money(x.get("amount")) for x in (r.get("refunds") or [])]
+    rec, _ = Receipt.objects.update_or_create(receipt_id=r["receipt_id"], defaults={
+        "created": stamp(r.get("created_timestamp") or r.get("create_timestamp")),
+        "updated": stamp(r.get("updated_timestamp") or r.get("update_timestamp")),
+        "status": r.get("status") or "",
+        "is_paid": bool(r.get("is_paid")),
+        "is_shipped": bool(r.get("is_shipped")),
+        "buyer_name": (r.get("name") or "")[:200],
+        "city": (r.get("city") or "")[:100],
+        "state": (r.get("state") or "")[:60],
+        "country": (r.get("country_iso") or "")[:10],
+        "currency": (r.get("grandtotal") or {}).get("currency_code") or "USD",
+        "items_total": money(r.get("total_price")),
+        "discount": money(r.get("discount_amt")),
+        "subtotal": money(r.get("subtotal")),
+        "shipping": money(r.get("total_shipping_cost")),
+        "tax": money(r.get("total_tax_cost")),
+        "gift_wrap": money(r.get("gift_wrap_price")),
+        "grandtotal": money(r.get("grandtotal")),
+        "refunded": sum((x for x in refunds if x), Decimal("0")) if refunds else None,
+        "raw": r,
+    })
+    for t in r.get("transactions") or []:
+        ReceiptItem.objects.update_or_create(transaction_id=t["transaction_id"], defaults={
+            "receipt": rec,
+            "listing_id": t.get("listing_id"),
+            "title": (t.get("title") or "")[:300],
+            "quantity": t.get("quantity") or 1,
+            "price": money(t.get("price")),
+            "shipping_cost": money(t.get("shipping_cost")),
+            "variations": [{"formatted_name": v.get("formatted_name", ""), "formatted_value": v.get("formatted_value", "")}
+                           for v in (t.get("variations") or [])],
+            "sku": (t.get("sku") or "")[:100],
+        })
+    return rec
+
+
+def save_payment(p: dict) -> Payment | None:
+    if not Receipt.objects.filter(pk=p.get("receipt_id")).exists():
+        return None
+    obj, _ = Payment.objects.update_or_create(payment_id=p["payment_id"], defaults={
+        "receipt_id": p["receipt_id"],
+        "status": p.get("status") or "",
+        "amount_gross": money(p.get("amount_gross")),
+        "amount_fees": money(p.get("amount_fees")),
+        "amount_net": money(p.get("amount_net")),
+        "adjusted_gross": money(p.get("adjusted_gross")),
+        "adjusted_fees": money(p.get("adjusted_fees")),
+        "adjusted_net": money(p.get("adjusted_net")),
+        "raw": p,
+    })
+    return obj
+
+
+def link_receipt(reference_type: str, reference_id) -> int | None:
+    """Ledger entries point at a receipt, a transaction (order line) or a listing. Find the order."""
+    if not reference_id:
+        return None
+    kind = (reference_type or "").lower()
+    if "listing" in kind:
+        return None
+    if Receipt.objects.filter(pk=reference_id).exists():
+        return reference_id
+    item = ReceiptItem.objects.filter(pk=reference_id).values_list("receipt_id", flat=True).first()
+    return item
+
+
+def save_ledger(e: dict) -> LedgerEntry:
+    # Ledger amounts are whole cents (no divisor), unlike the money objects elsewhere.
+    amount = e.get("amount")
+    ref = e.get("reference_id")
+    try:
+        ref = int(ref) if ref not in (None, "") else None
+    except (TypeError, ValueError):
+        ref = None
+    obj, _ = LedgerEntry.objects.update_or_create(entry_id=e["entry_id"], defaults={
+        "created": stamp(e.get("created_timestamp") or e.get("create_date")) or timezone.now(),
+        "ledger_type": (e.get("ledger_type") or "")[:80],
+        "description": (e.get("description") or "")[:300],
+        "amount": (Decimal(amount) / 100).quantize(CENT) if amount is not None else None,
+        "currency": (e.get("currency") or "")[:5],
+        "reference_type": (e.get("reference_type") or "")[:60],
+        "reference_id": ref,
+        "receipt_id": link_receipt(e.get("reference_type"), ref),
+        "raw": e,
+    })
+    return obj
+
+
+def save_listing(li: dict) -> Listing:
+    obj, _ = Listing.objects.update_or_create(listing_id=li["listing_id"], defaults={
+        "title": (li.get("title") or "")[:300],
+        "state": li.get("state") or "",
+        "url": (li.get("url") or "")[:500],
+        "price": money(li.get("price")),
+        "updated": stamp(li.get("updated_timestamp") or li.get("last_modified_timestamp")),
+    })
+    return obj
+
+
+def run(client: Client | None = None, trigger="schedule") -> SyncRun:
+    conn = client.conn if client else EtsyConnection.load()
+    client = client or Client(conn)
+    result = SyncRun.objects.create(trigger=trigger)
+    notes = []
+    now = timezone.now()
+    try:
+        client.token()   # fail fast if not connected
+
+        # 1. Orders changed since the last run
+        if conn.receipts_synced_to:
+            start = conn.receipts_synced_to - OVERLAP
+        elif conn.pull_since:
+            start = datetime.combine(conn.pull_since, datetime.min.time(), tzinfo=UTC)
+        else:
+            start = now - FIRST_PULL
+        changed = []
+        for r in client.get_all("shops/{shop_id}/receipts", {
+                "min_last_modified": int(start.timestamp()), "sort_on": "updated", "sort_order": "asc"}):
+            with transaction.atomic():
+                changed.append(save_receipt(r).receipt_id)
+        result.receipts = len(changed)
+
+        # 2. Payments (processing fees, refunds) for those orders, plus any paid order still missing one
+        missing = Receipt.objects.filter(is_paid=True, payments__isnull=True).values_list("receipt_id", flat=True)
+        for rid in dict.fromkeys(changed + list(missing[:300])):
+            for p in client.get(f"shops/{{shop_id}}/receipts/{rid}/payments").get("results", []):
+                if save_payment(p):
+                    result.payments += 1
+
+        # 3. Ledger: Etsy's fees (transaction, listing, Offsite Ads…). Kept separate so a scope or
+        #    permission problem here doesn't stop orders from coming in.
+        try:
+            lstart = (conn.ledger_synced_to - OVERLAP) if conn.ledger_synced_to else start
+            while lstart < now:
+                lend = min(lstart + LEDGER_WINDOW, now)
+                for e in client.get_all("shops/{shop_id}/payment-account/ledger-entries", {
+                        "min_created": int(lstart.timestamp()), "max_created": int(lend.timestamp())}):
+                    save_ledger(e)
+                    result.ledger += 1
+                lstart = lend
+            conn.ledger_synced_to = now
+        except EtsyError as e:
+            notes.append(f"Ledger (fees) not pulled: {e}")
+
+        # 4. Active listings, for titles when linking order items to products
+        try:
+            for li in client.get_all("shops/{shop_id}/listings", {"state": "active"}):
+                save_listing(li)
+                result.listings += 1
+        except EtsyError as e:
+            notes.append(f"Listings not pulled: {e}")
+
+        conn.receipts_synced_to = now
+        conn.save(update_fields=["receipts_synced_to", "ledger_synced_to"])
+        result.ok = True
+    except EtsyError as e:
+        notes.insert(0, str(e))
+        log.warning("Etsy sync failed: %s", e)
+    except Exception as e:     # keep the loop alive; the message shows on the Etsy page
+        notes.insert(0, f"Unexpected error: {e!r}")
+        log.exception("Etsy sync crashed")
+    result.message = "\n".join(notes)
+    result.finished = timezone.now()
+    result.save()
+    return result

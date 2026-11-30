@@ -1,0 +1,36 @@
+{% extends "costing/base.html" %}
+{% block title %}Backup{% endblock %}
+{% block content %}
+<h1>Backup and move</h1>
+<p class="lede">Your data is never locked in. One export holds everything, and any copy of this app can import it.</p>
+
+<section class="panel">
+  <h2>Export everything</h2>
+  <p class="help">One zip holds every supply, purchase, product, recipe, package and setting, as plain JSON plus spreadsheet CSVs, with all the photos.
+    <code>csv/costs-summary.csv</code> inside it has the computed costs and profits, ready for Excel or Google Sheets.</p>
+  <a class="btn primary" href="{% url 'backup_export' %}">Download export (.zip)</a>
+</section>
+
+<section class="panel">
+  <h2>Import</h2>
+  <p class="help">This <strong>replaces all current data</strong> with the zip's contents. A safety copy of what's here now is saved first (listed below), so an import can always be undone by importing that copy.</p>
+  <form method="post" action="{% url 'backup_import' %}" enctype="multipart/form-data" class="stack">
+    {% csrf_token %}
+    <div><label for="import-file">Export zip</label><input id="import-file" type="file" name="file" accept=".zip,application/zip" required></div>
+    <div><label class="toggle"><input type="checkbox" name="confirm" required> Replace all current data</label></div>
+    <div><button class="btn danger">Import</button></div>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Safety copies</h2>
+  {% if files %}
+  <ul class="plain">{% for f in files %}<li><a href="{% url 'backup_download' f.name %}">{{ f.name }}</a></li>{% endfor %}</ul>
+  {% else %}<p class="muted">None yet. One is made automatically before every import.</p>{% endif %}
+</section>
+
+<section class="panel">
+  <h2>Where the data lives</h2>
+  <p class="help">Everything is in one folder: <code>{{ data_dir }}</code>. It holds the SQLite database (<code>unit-costs.sqlite3</code>, readable by any SQLite tool), the photos and the safety copies. Copying that folder moves the whole thing.</p>
+</section>
+{% endblock %}

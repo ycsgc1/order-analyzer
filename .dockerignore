@@ -1,0 +1,11 @@
+.git
+.github
+.venv
+data
+deploy
+**/__pycache__
+**/*.pyc
+*.md
+uv.lock
+pyproject.toml
+.DS_Store

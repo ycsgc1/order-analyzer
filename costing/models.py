@@ -1,0 +1,190 @@
+from datetime import date
+from decimal import Decimal
+
+from django.db import models
+
+from . import calc
+
+
+def money_field(**kw):
+    return models.DecimalField(max_digits=10, decimal_places=2, **kw)
+
+
+def pct_field(default=None, **kw):
+    if default is None:
+        kw.setdefault("null", True)
+        kw.setdefault("blank", True)
+    else:
+        kw["default"] = Decimal(default)
+    return models.DecimalField(max_digits=6, decimal_places=3, **kw)
+
+
+class ShopSettings(models.Model):
+    """One row. Fee rates are Etsy's US defaults as of 2026; check them against Etsy's fee page."""
+
+    # The top bar on every page
+    sale_pct = pct_field("0", verbose_name="Shop sale % off")
+    offsite_ads_on = models.BooleanField(default=False, verbose_name="Sale came from an Offsite Ad")
+    share_save_on = models.BooleanField(default=False, verbose_name="Sale came from a Share & Save link")
+
+    transaction_pct = pct_field("6.5", verbose_name="Transaction fee %",
+                                help_text="Charged on item price + shipping.")
+    processing_pct = pct_field("3", verbose_name="Payment processing %",
+                               help_text="Charged on the order total, including sales tax.")
+    processing_fixed = money_field(default=Decimal("0.25"), verbose_name="Payment processing, fixed $ per order")
+    listing_fee = money_field(default=Decimal("0.20"), verbose_name="Listing renewal $ per item sold")
+    offsite_ads_pct = pct_field("15", verbose_name="Offsite Ads %",
+                                help_text="15%, or 12% once the shop passes $10k a year.")
+    offsite_ads_cap = money_field(default=Decimal("100"), verbose_name="Offsite Ads cap $ per order")
+    share_save_pct = pct_field("4", verbose_name="Share & Save credit %")
+    sales_tax_pct = pct_field("0", verbose_name="Typical sales tax %",
+                              help_text="Only used for the processing fee, which Etsy charges on the taxed total.")
+
+    filament_waste_pct = pct_field(verbose_name="Filament waste %",
+                                   help_text="Optional. Failed prints and purge, added on top of filament.")
+    electricity_rate = models.DecimalField(max_digits=8, decimal_places=4, null=True, blank=True,
+                                           verbose_name="Electricity $ per kWh", help_text="Optional.")
+    printer_watts = models.DecimalField(max_digits=8, decimal_places=1, null=True, blank=True,
+                                        verbose_name="Printer average watts", help_text="Optional.")
+    labour_rate = money_field(null=True, blank=True, verbose_name="Labour $ per hour", help_text="Optional.")
+
+    @classmethod
+    def load(cls) -> "ShopSettings":
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def rates(self) -> calc.Rates:
+        return calc.Rates(**{name: getattr(self, name) for name in calc.Rates.__dataclass_fields__})
+
+
+class Supply(models.Model):
+    CATEGORIES = [
+        ("filament", "Filament"),
+        ("adhesive", "Strips & adhesive"),
+        ("lego", "LEGO parts"),
+        ("hardware", "Hardware"),
+        ("kit", "Install kit"),
+        ("packaging", "Packaging"),
+        ("other", "Other"),
+    ]
+    name = models.CharField(max_length=120)
+    category = models.CharField(max_length=20, choices=CATEGORIES, default="other")
+    unit = models.CharField(max_length=30, default="each",
+                            help_text="What you count it in: g, pair, each, sheet… Purchases and recipes use this unit.")
+    photo = models.ImageField(upload_to="photos/", blank=True)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["category", "name"]
+
+    def __str__(self):
+        return f"{self.name} ({self.unit})"
+
+    def latest_purchase(self):
+        return self.purchases.order_by("-date", "-id").first()
+
+
+class Purchase(models.Model):
+    supply = models.ForeignKey(Supply, related_name="purchases", on_delete=models.CASCADE)
+    date = models.DateField(default=date.today)
+    vendor = models.CharField(max_length=120, blank=True)
+    quantity = models.DecimalField(max_digits=12, decimal_places=3,
+                                   help_text="How many units you got, in the supply's unit (e.g. 1000 for a 1 kg spool).")
+    total_paid = money_field(help_text="Everything you paid, including tax and shipping.")
+    notes = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+
+    @property
+    def unit_cost(self) -> Decimal:
+        return self.total_paid / self.quantity
+
+
+class Package(models.Model):
+    """How a one-item order ships: the mailer or box and packing material, plus a typical label cost."""
+    name = models.CharField(max_length=120)
+    label_cost = money_field(null=True, blank=True, verbose_name="Typical label cost",
+                             help_text="What a Pirate Ship label usually costs for this package.")
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class PackageLine(models.Model):
+    package = models.ForeignKey(Package, related_name="lines", on_delete=models.CASCADE)
+    supply = models.ForeignKey(Supply, related_name="package_lines", on_delete=models.PROTECT)
+    quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("1"))
+
+
+class KitLine(models.Model):
+    """The order kit: what goes in every order once, however many items it holds."""
+    supply = models.ForeignKey(Supply, related_name="kit_lines", on_delete=models.PROTECT)
+    quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("1"))
+
+
+class Product(models.Model):
+    name = models.CharField(max_length=120)
+    listing_id = models.BigIntegerField(null=True, blank=True, verbose_name="Etsy listing ID")
+    category = models.CharField(max_length=60, blank=True)
+    photo = models.ImageField(upload_to="photos/", blank=True)
+    shipping_charged = money_field(null=True, blank=True, verbose_name="Shipping charged to buyer",
+                                   help_text="What the listing charges for shipping one item. 0 for free shipping.")
+    package = models.ForeignKey(Package, null=True, blank=True, on_delete=models.SET_NULL,
+                                verbose_name="Ships in", help_text="Variants can override this.")
+    sale_pct_override = pct_field(verbose_name="Sale % for this product",
+                                  help_text="Leave blank to use the shop sale in the top bar.")
+    active = models.BooleanField(default=True, help_text="Untick to hide it from the products table.")
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class Variant(models.Model):
+    """A version of a product that costs or sells differently (e.g. a size). Colour usually isn't one."""
+    product = models.ForeignKey(Product, related_name="variants", on_delete=models.CASCADE)
+    name = models.CharField(max_length=60, default="Standard")
+    sort = models.IntegerField(default=0)
+    price = money_field(null=True, blank=True, verbose_name="Regular price")
+    units_per_plate = models.PositiveIntegerField(default=1)
+    print_hours_per_plate = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    labour_minutes = models.DecimalField(max_digits=8, decimal_places=1, null=True, blank=True,
+                                         verbose_name="Labour minutes per item")
+    package = models.ForeignKey(Package, null=True, blank=True, on_delete=models.SET_NULL,
+                                help_text="Blank: uses the product's package.")
+
+    class Meta:
+        ordering = ["sort", "id"]
+
+    def __str__(self):
+        return f"{self.product.name} · {self.name}"
+
+
+class RecipeRow(models.Model):
+    """One supply in a product's recipe. `base_qty` applies to every variant unless a cell overrides it."""
+    product = models.ForeignKey(Product, related_name="rows", on_delete=models.CASCADE)
+    supply = models.ForeignKey(Supply, related_name="recipe_rows", on_delete=models.PROTECT)
+    per_plate = models.BooleanField(default=False, help_text="Amounts are for a whole plate; divide by units per plate.")
+    base_qty = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
+    sort = models.IntegerField(default=0)
+
+    class Meta:
+        ordering = ["sort", "id"]
+        constraints = [models.UniqueConstraint(fields=["product", "supply"], name="one_row_per_supply")]
+
+
+class RecipeCell(models.Model):
+    row = models.ForeignKey(RecipeRow, related_name="cells", on_delete=models.CASCADE)
+    variant = models.ForeignKey(Variant, related_name="cells", on_delete=models.CASCADE)
+    quantity = models.DecimalField(max_digits=12, decimal_places=3)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["row", "variant"], name="one_cell_per_variant")]

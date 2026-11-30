@@ -1,0 +1,28 @@
+{% extends "costing/base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+<p class="lede">The sale % and the Offsite Ads / Share &amp; Save switches are in the bar at the top of every page.</p>
+<form method="post">
+  {% csrf_token %}
+  <section class="panel">
+    <h2>Etsy fees</h2>
+    <p class="help">Etsy's US rates for 2026. Check them against Etsy's fee page now and then; when Etsy changes a rate, change it here and every number updates.</p>
+    <div class="stack two-col">
+      {% for f in form.fee_fields %}
+      <div>{{ f.label_tag }}{{ f }}{% if f.help_text %}<div class="helptext">{{ f.help_text }}</div>{% endif %}{{ f.errors }}</div>
+      {% endfor %}
+    </div>
+  </section>
+  <section class="panel">
+    <h2>Optional costs</h2>
+    <p class="help">Leave these blank and they're left out of every total (shown as "not set"). Print time and labour minutes go on each variant.</p>
+    <div class="stack two-col">
+      {% for f in form.optional_fields %}
+      <div>{{ f.label_tag }}{{ f }}{% if f.help_text %}<div class="helptext">{{ f.help_text }}</div>{% endif %}{{ f.errors }}</div>
+      {% endfor %}
+    </div>
+  </section>
+  <button class="btn primary">Save settings</button>
+</form>
+{% endblock %}

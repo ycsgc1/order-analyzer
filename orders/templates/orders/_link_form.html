@@ -1,0 +1,23 @@
+{# Link an Etsy listing (optionally one variation value) to a costed variant. Needs: listing_id, pairs, variant_choices #}
+<form method="post" action="{% url 'link_item' %}" class="link-form">
+  {% csrf_token %}
+  <input type="hidden" name="listing_id" value="{{ listing_id }}">
+  <input type="hidden" name="next" value="{{ request.get_full_path }}">
+  <label>Which items
+    <select name="match">
+      <option value="">Every item from this listing</option>
+      {% for p in pairs %}<option value="{{ p }}">Only “{{ p }}”</option>{% endfor %}
+    </select>
+  </label>
+  <label>are
+    <select name="variant" required>
+      <option value="">Pick a product variant…</option>
+      {% for product, variants in variant_choices %}
+      <optgroup label="{{ product.name }}">
+        {% for v in variants %}<option value="{{ v.pk }}">{{ product.name }} · {{ v.name }}</option>{% endfor %}
+      </optgroup>
+      {% endfor %}
+    </select>
+  </label>
+  <button class="btn small primary">Link</button>
+</form>

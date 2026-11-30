@@ -1,0 +1,13 @@
+{% extends "costing/base.html" %}
+{% block title %}Edit purchase{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="{% url 'supply' purchase.supply.pk %}">← {{ purchase.supply.name }}</a></p>
+<h1>Edit purchase</h1>
+<section class="panel">
+  <form method="post" class="stack two-col">
+    {% csrf_token %}
+    {{ form.as_div }}
+    <div><button class="btn primary">Save</button> <a class="btn ghost" href="{% url 'supply' purchase.supply.pk %}">Cancel</a></div>
+  </form>
+</section>
+{% endblock %}

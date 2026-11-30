@@ -1,0 +1,35 @@
+{% extends "costing/base.html" %}
+{% load costing_extras %}
+{% block title %}{{ pkg.name }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="{% url 'packaging' %}">← Packaging</a></p>
+<h1>{{ pkg.name }}</h1>
+<p class="lede">Packaging {{ bd.total|money }} + label {{ pkg.label_cost|money }} for a one-item order.</p>
+
+<section class="panel">
+  <form method="post" action="{% url 'package_update' pkg.pk %}">
+    {% csrf_token %}
+    <div class="stack two-col">{{ form.as_div }}</div>
+    <h3>What's in it</h3>
+    <p class="help">The mailer or box, plus any packing material (bubble wrap, tape…), per one-item order.</p>
+    {% if bd.warnings %}<p class="msg warning">{{ bd.warnings|join:"; " }}.</p>{% endif %}
+    {% include "costing/_lines.html" with lines=lines %}
+    <button class="btn primary">Save package</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Used by</h2>
+  {% if products or variants %}
+  <ul class="plain">
+    {% for p in products %}<li><a href="{% url 'product' p.pk %}">{{ p.name }}</a></li>{% endfor %}
+    {% for v in variants %}<li><a href="{% url 'product' v.product.pk %}?v={{ v.pk }}">{{ v.product.name }} · {{ v.name }}</a> <span class="muted">variant</span></li>{% endfor %}
+  </ul>
+  {% else %}<p class="muted">No products ship in this yet. Pick it under a product's Details.</p>{% endif %}
+</section>
+
+<section class="panel danger">
+  <h2>Delete</h2>
+  <form method="post" action="{% url 'package_delete' pkg.pk %}" data-confirm="Delete {{ pkg.name }}? Products using it will have no package.">{% csrf_token %}<button class="btn danger">Delete package</button></form>
+</section>
+{% endblock %}

@@ -1,0 +1,51 @@
+{% load static costing_extras %}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Order Analyzer{% endblock %} · 3D Mountables</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%232f6f5e'/><text x='8' y='12' font-size='10' text-anchor='middle' fill='white' font-family='sans-serif'>$</text></svg>">
+<link rel="stylesheet" href="{% static 'costing/style.css' %}">
+<script src="{% static 'costing/app.js' %}" defer></script>
+</head>
+<body>
+<header class="masthead">
+  <div class="masthead-inner">
+    <a class="brand" href="{% url 'products' %}">3D Mountables <span>Order Analyzer</span></a>
+    {% with u=request.resolver_match.url_name %}
+    <nav class="nav">
+      <a href="{% url 'orders' %}" {% if u == 'orders' or u == 'order' %}aria-current="page"{% endif %}>Orders</a>
+      <a href="{% url 'products' %}" {% if u == 'products' or u == 'product' %}aria-current="page"{% endif %}>Products</a>
+      <a href="{% url 'supplies' %}" {% if u == 'supplies' or u == 'supply' or u == 'purchase_edit' %}aria-current="page"{% endif %}>Supplies</a>
+      <a href="{% url 'packaging' %}" {% if u == 'packaging' or u == 'package' %}aria-current="page"{% endif %}>Packaging</a>
+      <a href="{% url 'etsy' %}" {% if u == 'etsy' %}aria-current="page"{% endif %}>Etsy</a>
+      <a href="{% url 'settings' %}" {% if u == 'settings' %}aria-current="page"{% endif %}>Settings</a>
+      <a href="{% url 'backup' %}" {% if u == 'backup' %}aria-current="page"{% endif %}>Backup</a>
+    </nav>
+    {% endwith %}
+  </div>
+  <form class="scenario" method="post" action="{% url 'scenario' %}">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    <label class="sale">
+      <span>Shop sale</span>
+      <input type="number" name="sale_pct" min="0" max="100" step="any" inputmode="decimal"
+             value="{{ shop.sale_pct|num|default:'0' }}" data-autosubmit aria-label="Shop sale percent off">
+      <span>% off</span>
+    </label>
+    <label class="toggle"><input type="checkbox" name="offsite_ads_on" data-autosubmit {% if shop.offsite_ads_on %}checked{% endif %}> From an Offsite Ad</label>
+    <label class="toggle"><input type="checkbox" name="share_save_on" data-autosubmit {% if shop.share_save_on %}checked{% endif %}> From Share &amp; Save</label>
+    <noscript><button class="btn small">Apply</button></noscript>
+    <span class="scenario-note">Every number in the app uses these.</span>
+  </form>
+</header>
+
+{% if messages %}
+<div class="messages">
+  {% for m in messages %}<p class="msg {{ m.tags }}">{{ m }}</p>{% endfor %}
+</div>
+{% endif %}
+
+<main>{% block content %}{% endblock %}</main>
+</body>
+</html>

@@ -1,0 +1,189 @@
+from collections import Counter
+from datetime import date
+
+from django.conf import settings
+from django.contrib import messages
+from django.db.models import Count, Sum
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.http import require_POST
+
+from costing.models import Product, Variant
+
+from . import analysis
+from .etsy import Client, EtsyError
+from .models import EtsyConnection, ItemLink, LedgerEntry, Listing, Receipt, ReceiptItem, SyncRun
+
+
+def redirect_uri(request) -> str:
+    return settings.ETSY_REDIRECT_URI or request.build_absolute_uri(reverse("etsy_callback"))
+
+
+def variant_choices():
+    return [(p, list(p.variants.all())) for p in Product.objects.prefetch_related("variants")]
+
+
+def month_bounds(value: str | None):
+    try:
+        y, m = (int(x) for x in (value or "").split("-"))
+        start = date(y, m, 1)
+    except ValueError:
+        return None, None
+    end = date(y + (m == 12), m % 12 + 1, 1)
+    return start, end
+
+
+# ---------------------------------------------------------------- orders
+def orders(request):
+    month = request.GET.get("month") or ""
+    qs = analysis.receipts_qs()
+    start, end = month_bounds(month)
+    if start:
+        qs = qs.filter(created__date__gte=start, created__date__lt=end)
+    else:
+        qs = qs[:200]
+    results = analysis.Analyzer().orders(qs)
+    totals = {
+        "count": len(results),
+        "revenue": sum((r.revenue for r in results), analysis.ZERO),
+        "profit": sum((r.profit for r in results), analysis.ZERO),
+        "fees": sum((r.fees for r in results), analysis.ZERO),
+    }
+    totals["margin"] = totals["profit"] / totals["revenue"] if totals["revenue"] else None
+    months = sorted({r.created.astimezone(timezone.get_current_timezone()).strftime("%Y-%m")
+                     for r in Receipt.objects.only("created")}, reverse=True)
+    return render(request, "orders/orders.html", {
+        "results": results, "totals": totals, "month": month, "months": months,
+        "conn": EtsyConnection.load(), "unlinked": sum(1 for r in results if "item not linked" in r.flags),
+    })
+
+
+def order(request, pk):
+    receipt = get_object_or_404(analysis.receipts_qs(), pk=pk)
+    result = analysis.Analyzer().order(receipt)
+    return render(request, "orders/order.html", {
+        "r": result, "receipt": receipt, "variant_choices": variant_choices(),
+        "ledger": receipt.ledger.all(), "payments": receipt.payments.all(),
+    })
+
+
+@require_POST
+def link_item(request):
+    try:
+        listing_id = int(request.POST["listing_id"])
+        variant = get_object_or_404(Variant, pk=int(request.POST["variant"]))
+    except (KeyError, ValueError):
+        messages.error(request, "Pick a product variant first.")
+        return redirect(request.POST.get("next") or "orders")
+    match = request.POST.get("match", "").strip()
+    ItemLink.objects.update_or_create(listing_id=listing_id, match=match, defaults={"variant": variant})
+    scope = f"items with “{match}”" if match else "every item"
+    messages.success(request, f"Linked {scope} from that listing to {variant}. All its orders now use it.")
+    return redirect(request.POST.get("next") or "orders")
+
+
+@require_POST
+def unlink(request, pk):
+    ItemLink.objects.filter(pk=pk).delete()
+    messages.success(request, "Link removed.")
+    return redirect(reverse("etsy") + "#links")
+
+
+# ---------------------------------------------------------------- etsy connection
+def etsy(request):
+    conn = EtsyConnection.load()
+    unlinked = analysis.Analyzer()
+    pending = {}
+    for it in ReceiptItem.objects.select_related("receipt").order_by("-receipt__created"):
+        if it.listing_id and unlinked.match(it)[0] is None:
+            entry = pending.setdefault(it.listing_id, {"title": it.title, "count": 0, "pairs": Counter(), "example": it})
+            entry["count"] += it.quantity
+            entry["pairs"].update(it.pairs)
+    for entry in pending.values():
+        entry["pairs"] = [p for p, _ in entry["pairs"].most_common(12)]
+    ledger_types = (LedgerEntry.objects.values("ledger_type", "reference_type")
+                    .annotate(n=Count("pk"), total=Sum("amount")).order_by("-n")[:30])
+    return render(request, "orders/etsy.html", {
+        "conn": conn, "keys_from_env": bool(settings.ETSY_KEYSTRING and settings.ETSY_SHARED_SECRET),
+        "keys_set": bool((settings.ETSY_KEYSTRING or conn.keystring) and (settings.ETSY_SHARED_SECRET or conn.shared_secret)),
+        "redirect_uri": redirect_uri(request), "runs": SyncRun.objects.all()[:15],
+        "pending": sorted(pending.items(), key=lambda kv: -kv[1]["count"]),
+        "variant_choices": variant_choices(), "links": ItemLink.objects.select_related("variant__product"),
+        "ledger_types": ledger_types, "ledger_recent": LedgerEntry.objects.all()[:40],
+        "receipt_count": Receipt.objects.count(), "listing_titles": dict(Listing.objects.values_list("listing_id", "title")),
+    })
+
+
+@require_POST
+def etsy_keys(request):
+    conn = EtsyConnection.load()
+    key = request.POST.get("keystring", "").strip()
+    secret = request.POST.get("shared_secret", "").strip()
+    if not key or not secret:
+        messages.error(request, "Both the keystring and the shared secret are needed.")
+    else:
+        conn.keystring, conn.shared_secret = key, secret
+        conn.save(update_fields=["keystring", "shared_secret"])
+        messages.success(request, "Etsy app keys saved. Now click Connect.")
+    return redirect("etsy")
+
+
+@require_POST
+def etsy_settings(request):
+    conn = EtsyConnection.load()
+    raw = request.POST.get("pull_since", "").strip()
+    try:
+        conn.pull_since = date.fromisoformat(raw) if raw else None
+        conn.sync_every_minutes = max(15, int(request.POST.get("sync_every_minutes") or 60))
+    except ValueError:
+        messages.error(request, "That date or interval didn't read right.")
+        return redirect("etsy")
+    if request.POST.get("repull"):
+        conn.receipts_synced_to = conn.ledger_synced_to = None
+    conn.save()
+    messages.success(request, "Saved." + (" The next sync pulls everything from that date again." if request.POST.get("repull") else ""))
+    return redirect("etsy")
+
+
+@require_POST
+def etsy_connect(request):
+    conn = EtsyConnection.load()
+    try:
+        url = Client(conn).authorize_url(redirect_uri(request))
+    except EtsyError as e:
+        messages.error(request, str(e))
+        return redirect("etsy")
+    return redirect(url)
+
+
+def etsy_callback(request):
+    conn = EtsyConnection.load()
+    try:
+        Client(conn).finish(request.GET.dict(), redirect_uri(request))
+    except EtsyError as e:
+        messages.error(request, str(e))
+    else:
+        conn.sync_requested = True
+        conn.save(update_fields=["sync_requested"])
+        messages.success(request, f"Connected to {conn.shop_name or 'your shop'}. The first sync starts within a minute.")
+    return redirect("etsy")
+
+
+@require_POST
+def etsy_sync_now(request):
+    conn = EtsyConnection.load()
+    conn.sync_requested = True
+    conn.save(update_fields=["sync_requested"])
+    messages.success(request, "Sync requested. The sync service picks it up within a minute; refresh to see it.")
+    return redirect("etsy")
+
+
+@require_POST
+def etsy_disconnect(request):
+    conn = EtsyConnection.load()
+    conn.access_token = conn.refresh_token = ""
+    conn.expires_at = None
+    conn.save()
+    messages.success(request, "Disconnected. Orders already pulled stay here.")
+    return redirect("etsy")

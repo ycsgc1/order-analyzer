@@ -1,0 +1,69 @@
+{% extends "costing/base.html" %}
+{% load costing_extras %}
+{% block title %}Products{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Products</h1>
+    <p class="lede">
+      {{ ready }} of {{ results|length }} variant{{ results|length|pluralize }} fully costed.
+      Profit columns are at the {% if shop.sale_pct %}sale price{% else %}regular price{% endif %}.
+      Click a column to sort.
+    </p>
+  </div>
+  <details class="add-box">
+    <summary class="btn">+ Add product</summary>
+    <form method="post" action="{% url 'product_new' %}" class="stack">
+      {% csrf_token %}
+      {{ new_form.as_div }}
+      <button class="btn primary">Add</button>
+    </form>
+  </details>
+</div>
+
+{% if ctx.kit.warnings %}
+<p class="msg warning">The order kit has supplies with no purchase price yet, so order profits are too high. <a href="{% url 'packaging' %}#kit">Check the kit</a>.</p>
+{% endif %}
+
+<div class="table-wrap">
+<table class="data sortable">
+  <thead>
+    <tr>
+      <th class="photo-col"></th>
+      <th data-sort="text">Product</th>
+      <th data-sort="text">Variant</th>
+      <th data-sort="num" class="n">Price</th>
+      <th data-sort="num" class="n">Sale price</th>
+      <th data-sort="num" class="n">Unit cost</th>
+      <th data-sort="num" class="n">Item profit</th>
+      <th data-sort="num" class="n">Margin</th>
+      <th data-sort="num" class="n" title="An order containing just this one item">1-item order</th>
+      <th data-sort="num">Missing</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for r in results %}
+    <tr>
+      <td class="photo-col">{% if r.product.photo %}<img class="thumb" src="{{ r.product.photo.url }}" alt="" loading="lazy">{% else %}<span class="thumb empty"></span>{% endif %}</td>
+      <td data-v="{{ r.product.name }}"><a href="{% url 'product' r.product.pk %}?v={{ r.variant.pk }}">{{ r.product.name }}</a>{% if not r.product.active %} <span class="badge">hidden</span>{% endif %}</td>
+      <td data-v="{{ r.variant.name }}">{{ r.variant.name }}</td>
+      <td class="n" data-v="{{ r.price|sortkey }}">{{ r.price|money }}</td>
+      <td class="n" data-v="{{ r.sale_price|sortkey }}">{% if r.sale_pct %}{{ r.sale_price|money }}{% else %}<span class="muted">no sale</span>{% endif %}</td>
+      <td class="n" data-v="{{ r.cost.total|sortkey }}">{% if "no recipe" in r.flags %}—{% else %}{{ r.cost.total|money }}{% endif %}</td>
+      <td class="n strong {% if r.item.profit < 0 %}neg{% endif %}" data-v="{{ r.item.profit|sortkey }}">{{ r.item.profit|money }}</td>
+      <td class="n" data-v="{{ r.item.margin|sortkey }}">{{ r.item.margin|pct }}</td>
+      <td class="n strong {% if r.order.profit < 0 %}neg{% endif %}" data-v="{{ r.order.profit|sortkey }}">{{ r.order.profit|money }}</td>
+      <td data-v="{{ r.flags|length }}">{% for f in r.flags %}<span class="badge warn">{{ f }}</span> {% empty %}<span class="ok">✓</span>{% endfor %}</td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="10" class="empty-row">No products yet. Add one above.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<p class="footnote">
+  {% if show_all %}<a href="{% url 'products' %}">Hide hidden products</a>
+  {% elif hidden %}{{ hidden }} hidden product{{ hidden|pluralize }}. <a href="?show=all">Show them</a>{% endif %}
+</p>
+{% endblock %}

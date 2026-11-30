@@ -1,0 +1,52 @@
+# Order Analyzer on sabelmore-core, as a TrueNAS Custom App.
+# TrueNAS → Apps → Discover Apps → ⋮ (top right) → Install via YAML. Name it "order-analyzer".
+# Full steps (data folder, NPM, Authentik, Cloudflare, Etsy): DEPLOY.md in this folder.
+#
+# No secrets here: the Etsy keys are typed into the app's Etsy page and kept in /data.
+# Hardening matches the catalog apps: uid 568, no capabilities, read-only root filesystem.
+services:
+  web:
+    image: ghcr.io/ycsgc1/order-analyzer:latest
+    command: ["web"]
+    user: "568:568"
+    environment:
+      ORDER_ANALYZER_DATA_DIR: /data
+      ORDER_ANALYZER_TRUSTED_ORIGINS: https://orders.sabelmore.com
+      ETSY_REDIRECT_URI: https://orders.sabelmore.com/etsy/callback
+      TZ: America/New_York
+    volumes:
+      - /mnt/HDDs/Applications/order-analyzer:/data
+    ports:
+      - "30230:8000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  sync:
+    image: ghcr.io/ycsgc1/order-analyzer:latest
+    command: ["sync"]
+    user: "568:568"
+    environment:
+      ORDER_ANALYZER_DATA_DIR: /data
+      ETSY_REDIRECT_URI: https://orders.sabelmore.com/etsy/callback
+      TZ: America/New_York
+    volumes:
+      - /mnt/HDDs/Applications/order-analyzer:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    depends_on:
+      web:
+        condition: service_healthy

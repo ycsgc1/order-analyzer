@@ -1,0 +1,20 @@
+{% load costing_extras %}{# Supply + quantity rows with remove boxes and one new row. Needs: lines, supplies #}
+<div class="table-wrap">
+<table class="grid">
+  <thead><tr><th>Supply</th><th>Quantity</th><th>Remove</th></tr></thead>
+  <tbody>
+  {% for ln in lines %}
+    <tr>
+      <td>{% include "costing/_supply_select.html" with name=ln.pk|linefield:"supply" selected=ln.supply_id label="Supply" %}</td>
+      <td><input name="line-{{ ln.pk }}-qty" value="{{ ln.quantity|num }}" inputmode="decimal" class="w-num" aria-label="Quantity"> <span class="unit">{{ ln.supply.unit }}</span></td>
+      <td class="c"><input type="checkbox" name="line-{{ ln.pk }}-delete" aria-label="Remove {{ ln.supply.name }}"></td>
+    </tr>
+  {% endfor %}
+    <tr class="new-row">
+      <td>{% include "costing/_supply_select.html" with name="new-supply" blank="+ Add a supply…" label="Add a supply" %}</td>
+      <td><input name="new-qty" inputmode="decimal" class="w-num" placeholder="1" aria-label="Quantity"></td>
+      <td></td>
+    </tr>
+  </tbody>
+</table>
+</div>

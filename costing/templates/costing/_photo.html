@@ -1,0 +1,15 @@
+{# Photo spot with upload / replace / remove. Needs: obj, kind ("product" or "supply") #}
+<div class="photo-spot">
+  {% if obj.photo %}
+    <a href="{{ obj.photo.url }}" target="_blank" rel="noopener"><img src="{{ obj.photo.url }}" alt="Photo of {{ obj.name }}"></a>
+  {% else %}
+    <div class="photo-empty">No photo yet</div>
+  {% endif %}
+  <form method="post" action="{% url 'photo' kind obj.pk %}" enctype="multipart/form-data" class="photo-actions">
+    {% csrf_token %}
+    <label class="btn small file-btn">{% if obj.photo %}Replace{% else %}Add photo{% endif %}
+      <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" data-autosubmit hidden>
+    </label>
+    {% if obj.photo %}<button class="btn small ghost" name="remove" value="1">Remove</button>{% endif %}
+  </form>
+</div>

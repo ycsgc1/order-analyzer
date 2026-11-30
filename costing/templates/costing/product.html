@@ -1,0 +1,202 @@
+{% extends "costing/base.html" %}
+{% load costing_extras %}
+{% block title %}{{ product.name }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="{% url 'products' %}">← All products</a></p>
+
+<section class="product-head">
+  {% include "costing/_photo.html" with obj=product kind="product" %}
+  <div class="product-title">
+    <h1>{{ product.name }}</h1>
+    <p class="meta">
+      {% if product.category %}<span class="badge">{{ product.category }}</span>{% endif %}
+      {% if not product.active %}<span class="badge">hidden</span>{% endif %}
+      {% if product.listing_id %}<a href="https://www.etsy.com/listing/{{ product.listing_id }}" target="_blank" rel="noopener">Etsy listing {{ product.listing_id }} ↗</a>{% endif %}
+    </p>
+    <p class="meta">
+      {% if product.sale_pct_override is not None %}This product's own sale: <strong>{{ product.sale_pct_override|num }}% off</strong> (overrides the shop sale).
+      {% elif shop.sale_pct %}Shop sale: <strong>{{ shop.sale_pct|num }}% off</strong>.
+      {% else %}No sale running.{% endif %}
+      Ships in: {% if product.package %}<a href="{% url 'package' product.package.pk %}">{{ product.package.name }}</a>{% else %}<em>no package yet</em>{% endif %}.
+      Shipping charged: {{ product.shipping_charged|money }}.
+    </p>
+    {% if product.notes %}<p class="notes">{{ product.notes|linebreaksbr }}</p>{% endif %}
+  </div>
+</section>
+
+{% if results|length > 1 %}
+<div class="table-wrap">
+<table class="data compact">
+  <thead><tr><th>Variant</th><th class="n">Price</th><th class="n">Sale price</th><th class="n">Unit cost</th><th class="n">Item profit</th><th class="n">Margin</th><th class="n">1-item order</th></tr></thead>
+  <tbody>
+  {% for r in results %}
+    <tr class="{% if r.variant.pk == chosen.variant.pk %}chosen{% endif %}">
+      <td><a href="?v={{ r.variant.pk }}#breakdown">{{ r.variant.name }}</a></td>
+      <td class="n">{{ r.price|money }}</td>
+      <td class="n">{% if r.sale_pct %}{{ r.sale_price|money }}{% else %}<span class="muted">no sale</span>{% endif %}</td>
+      <td class="n">{{ r.cost.total|money }}</td>
+      <td class="n strong {% if r.item.profit < 0 %}neg{% endif %}">{{ r.item.profit|money }}</td>
+      <td class="n">{{ r.item.margin|pct }}</td>
+      <td class="n strong {% if r.order.profit < 0 %}neg{% endif %}">{{ r.order.profit|money }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+
+{% if chosen %}
+<section id="breakdown">
+  {% if results|length > 1 %}
+  <nav class="tabs" aria-label="Variant">
+    {% for r in results %}<a href="?v={{ r.variant.pk }}#breakdown" {% if r.variant.pk == chosen.variant.pk %}aria-current="true"{% endif %}>{{ r.variant.name }}</a>{% endfor %}
+  </nav>
+  {% endif %}
+
+  {% if chosen.flags %}
+  <p class="msg warning">Still missing for {{ chosen.variant.name }}: {% for f in chosen.flags %}<span class="badge warn">{{ f }}</span> {% endfor %}</p>
+  {% endif %}
+
+  <div class="cards">
+    <article class="card">
+      <h2>Unit cost <span class="card-total">{{ chosen.cost.total|money }}</span></h2>
+      <p class="card-sub">Everything inside one {{ chosen.variant.name|lower }} item.</p>
+      <table class="breakdown">
+        <tbody>
+        {% for ln in chosen.cost.lines %}
+          <tr class="{% if ln.amount is None %}unset{% endif %} {% if ln.optional %}optional{% endif %}">
+            <td><span class="line-label">{{ ln.label }}</span>{% if ln.detail %}<span class="line-detail">{{ ln.detail }}</span>{% endif %}</td>
+            <td class="n">{% if ln.amount is None %}not set{% else %}{{ ln.amount|money }}{% endif %}</td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="2" class="muted">No recipe yet. Add supplies in the recipe below.</td></tr>
+        {% endfor %}
+        </tbody>
+        <tfoot><tr><th>Unit cost</th><th class="n">{{ chosen.cost.total|money }}</th></tr></tfoot>
+      </table>
+    </article>
+
+    <article class="card">
+      <h2>Item profit</h2>
+      <p class="card-sub">The item on its own, after Etsy's fees.</p>
+      {% if pairs %}
+        {% include "costing/_breakdown.html" with pairs=pairs.item sale=chosen.sale_pct total_sale=chosen.item_sale total_regular=chosen.item_regular %}
+      {% else %}<p class="muted">Set a regular price in the variants below.</p>{% endif %}
+    </article>
+
+    <article class="card">
+      <h2>One-item order</h2>
+      <p class="card-sub">An order containing just this item: kit, packaging, label and shipping included.</p>
+      {% if pairs %}
+        {% include "costing/_breakdown.html" with pairs=pairs.order sale=chosen.sale_pct total_sale=chosen.order_sale total_regular=chosen.order_regular %}
+      {% else %}<p class="muted">Set a regular price in the variants below.</p>{% endif %}
+    </article>
+  </div>
+</section>
+{% endif %}
+
+<section id="variants" class="panel">
+  <h2>Variants and prices</h2>
+  <p class="help">Only add variants for options that change the cost or the price (like size). Colour usually doesn't need its own variant.
+    Units per plate is how many fit on one print plate; print time and labour are optional.</p>
+  <form method="post" action="{% url 'product_variants' product.pk %}">
+    {% csrf_token %}
+    <div class="table-wrap">
+    <table class="grid">
+      <thead><tr>
+        <th>Name</th><th>Regular price $</th><th>Units per plate</th><th>Print hours per plate <span class="opt">optional</span></th>
+        <th>Labour min per item <span class="opt">optional</span></th><th>Ships in</th><th>Sort</th><th>Remove</th>
+      </tr></thead>
+      <tbody>
+      {% for v in variants %}
+        <tr>
+          <td><input name="var-{{ v.pk }}-name" value="{{ v.name }}" required aria-label="Name"></td>
+          <td><input name="var-{{ v.pk }}-price" value="{{ v.price|num }}" inputmode="decimal" class="w-num" aria-label="Regular price"></td>
+          <td><input name="var-{{ v.pk }}-upp" value="{{ v.units_per_plate }}" inputmode="numeric" class="w-sm" aria-label="Units per plate"></td>
+          <td><input name="var-{{ v.pk }}-hours" value="{{ v.print_hours_per_plate|num }}" inputmode="decimal" class="w-num" aria-label="Print hours per plate"></td>
+          <td><input name="var-{{ v.pk }}-labour" value="{{ v.labour_minutes|num }}" inputmode="decimal" class="w-num" aria-label="Labour minutes"></td>
+          <td><select name="var-{{ v.pk }}-package" aria-label="Ships in">
+            <option value="">Product's package</option>
+            {% for p in packages %}<option value="{{ p.pk }}" {% if p.pk == v.package_id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
+          </select></td>
+          <td><input name="var-{{ v.pk }}-sort" value="{{ v.sort }}" inputmode="numeric" class="w-sm" aria-label="Sort position"></td>
+          <td class="c"><input type="checkbox" name="var-{{ v.pk }}-delete" aria-label="Remove {{ v.name }}" {% if variants|length == 1 %}disabled{% endif %}></td>
+        </tr>
+      {% endfor %}
+        <tr class="new-row">
+          <td><input name="new-name" placeholder="+ New variant, e.g. 9 figs" aria-label="New variant name"></td>
+          <td><input name="new-price" inputmode="decimal" class="w-num" aria-label="New variant price"></td>
+          <td><input name="new-upp" inputmode="numeric" class="w-sm" placeholder="1" aria-label="New variant units per plate"></td>
+          <td><input name="new-hours" inputmode="decimal" class="w-num" aria-label="New variant print hours"></td>
+          <td><input name="new-labour" inputmode="decimal" class="w-num" aria-label="New variant labour"></td>
+          <td><select name="new-package" aria-label="New variant package"><option value="">Product's package</option>
+            {% for p in packages %}<option value="{{ p.pk }}">{{ p.name }}</option>{% endfor %}</select></td>
+          <td><input name="new-sort" inputmode="numeric" class="w-sm" aria-label="New variant sort position"></td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+    <button class="btn primary">Save variants</button>
+  </form>
+</section>
+
+<section id="recipe" class="panel">
+  <h2>Recipe</h2>
+  <p class="help">
+    What goes into one item, in each supply's own unit (grams of filament, pairs of strips…).
+    {% if not single %}The <strong>All variants</strong> amount applies to every variant unless that variant has its own number. Type 0 to leave a supply out of one variant.{% endif %}
+    Tick <strong>per plate</strong> when you're typing what a whole plate uses, as Bambu Studio shows it; it gets divided by that variant's units per plate.
+  </p>
+  <form method="post" action="{% url 'product_recipe' product.pk %}">
+    {% csrf_token %}
+    <div class="table-wrap">
+    <table class="grid recipe">
+      <thead><tr>
+        <th>Supply</th>
+        <th>{% if single %}Amount{% else %}All variants{% endif %}</th>
+        {% if not single %}{% for v in variants %}<th>{{ v.name }}</th>{% endfor %}{% endif %}
+        <th>Per plate</th><th>Remove</th>
+      </tr></thead>
+      <tbody>
+      {% for g in grid %}
+        <tr>
+          <td><a href="{% url 'supply' g.row.supply.pk %}">{{ g.row.supply.name }}</a> <span class="unit">{{ g.row.supply.unit }}</span></td>
+          <td><input name="row-{{ g.row.pk }}-base" value="{{ g.base|num }}" inputmode="decimal" class="w-num" aria-label="{{ g.row.supply.name }}{% if not single %}, all variants{% endif %}"></td>
+          {% for v, q in g.cells %}<td><input name="row-{{ g.row.pk }}-v{{ v.pk }}" value="{{ q|num }}" inputmode="decimal" class="w-num" placeholder="{{ g.base|num }}" aria-label="{{ g.row.supply.name }}, {{ v.name }}"></td>{% endfor %}
+          <td class="c"><input type="checkbox" name="row-{{ g.row.pk }}-perplate" {% if g.row.per_plate %}checked{% endif %} aria-label="{{ g.row.supply.name }} amounts are per plate"></td>
+          <td class="c"><input type="checkbox" name="row-{{ g.row.pk }}-delete" aria-label="Remove {{ g.row.supply.name }}"></td>
+        </tr>
+      {% endfor %}
+        <tr class="new-row">
+          <td>{% include "costing/_supply_select.html" with name="new-supply" blank="+ Add a supply…" label="Add a supply" %}</td>
+          <td><input name="new-base" inputmode="decimal" class="w-num" aria-label="New supply amount"></td>
+          {% if not single %}{% for v in variants %}<td><input name="new-v{{ v.pk }}" inputmode="decimal" class="w-num" aria-label="New supply, {{ v.name }}"></td>{% endfor %}{% endif %}
+          <td class="c"><input type="checkbox" name="new-perplate" aria-label="New supply amounts are per plate"></td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="help">Supply missing from the list? <a href="{% url 'supplies' %}">Add it on the Supplies page</a> first.</p>
+    <button class="btn primary">Save recipe</button>
+  </form>
+</section>
+
+<section id="details" class="panel">
+  <h2>Details</h2>
+  <form method="post" action="{% url 'product_details' product.pk %}" class="stack two-col">
+    {% csrf_token %}
+    {{ form.as_div }}
+    <div><button class="btn primary">Save details</button></div>
+  </form>
+</section>
+
+<section class="panel danger">
+  <h2>Copy or delete</h2>
+  <div class="row-actions">
+    <form method="post" action="{% url 'product_duplicate' product.pk %}">{% csrf_token %}<button class="btn">Duplicate this product</button></form>
+    <form method="post" action="{% url 'product_delete' product.pk %}" data-confirm="Delete {{ product.name }} and its recipe? This can't be undone (but an export backup can restore it).">{% csrf_token %}<button class="btn danger">Delete product</button></form>
+  </div>
+</section>
+{% endblock %}

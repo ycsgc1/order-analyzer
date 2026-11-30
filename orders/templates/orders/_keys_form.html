@@ -1,0 +1,6 @@
+<form method="post" action="{% url 'etsy_keys' %}" class="stack inline-form">
+  {% csrf_token %}
+  <div><label for="keystring">Keystring</label><input id="keystring" name="keystring" autocomplete="off" required></div>
+  <div><label for="shared_secret">Shared secret</label><input id="shared_secret" name="shared_secret" type="password" autocomplete="off" required></div>
+  <div><button class="btn primary">Save keys</button></div>
+</form>

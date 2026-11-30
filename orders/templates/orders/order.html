@@ -1,0 +1,75 @@
+{% extends "costing/base.html" %}
+{% load costing_extras %}
+{% block title %}Order {{ receipt.pk }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="{% url 'orders' %}">← All orders</a></p>
+<h1>Order {{ receipt.pk }}</h1>
+<p class="meta">
+  {{ receipt.created|date:"M j, Y, g:i a" }} · {{ receipt.buyer_name }}{% if receipt.city %}, {{ receipt.city }}{% endif %}{% if receipt.state %} {{ receipt.state }}{% endif %}
+  · <span class="badge">{{ receipt.status|default:"unknown status" }}</span>
+  · <a href="{{ receipt.etsy_url }}" target="_blank" rel="noopener">Open on Etsy ↗</a>
+</p>
+{% if r.flags %}<p class="msg warning">{% for f in r.flags %}<span class="badge warn">{{ f }}</span> {% endfor %}</p>{% endif %}
+
+<div class="cards">
+  <article class="card">
+    <h2>Profit <span class="card-total {% if r.profit < 0 %}neg{% endif %}">{{ r.profit|money }}</span></h2>
+    <p class="card-sub">{{ r.margin|pct }} of {{ r.revenue|money }} in. Sales tax ({{ receipt.tax|money }}) isn't counted: Etsy passes it to the state.</p>
+    <table class="breakdown">
+      <tbody>
+      {% for ln in r.breakdown.lines %}
+        <tr class="{% if ln.amount is None %}unset{% endif %}">
+          <td><span class="line-label">{{ ln.label }}</span>{% if ln.detail %}<span class="line-detail">{{ ln.detail }}</span>{% endif %}</td>
+          <td class="n {% if ln.amount < 0 %}out{% endif %}">{% if ln.amount is None %}not set{% else %}{{ ln.amount|money }}{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+      <tfoot><tr><th>Profit</th><th class="n {% if r.profit < 0 %}neg{% endif %}">{{ r.profit|money }}<span class="margin">{{ r.margin|pct }} margin</span></th></tr></tfoot>
+    </table>
+  </article>
+
+  <article class="card">
+    <h2>Items</h2>
+    <p class="card-sub">Each line is matched to a costed product variant. A link applies to every order from that listing.</p>
+    {% for ir in r.items %}
+    <div class="item-block">
+      <p class="line-label"><strong>{% if ir.item.quantity > 1 %}{{ ir.item.quantity }} × {% endif %}{{ ir.item.title }}</strong></p>
+      <p class="line-detail">{{ ir.item.price|money }} each{% if ir.item.variation_text %} · {{ ir.item.variation_text }}{% endif %} · listing {{ ir.item.listing_id }}</p>
+      {% if ir.variant %}
+        <p>→ <a href="{% url 'product' ir.variant.product.pk %}?v={{ ir.variant.pk }}">{{ ir.variant.product.name }} · {{ ir.variant.name }}</a>
+          <span class="badge">{% if ir.how == "linked" %}your link{% else %}auto-matched{% endif %}</span>
+          unit cost {{ ir.unit_cost|money }}{% if not ir.cost_complete %} <span class="badge warn">incomplete</span>{% endif %}</p>
+      {% endif %}
+      {% if ir.item.listing_id %}
+      <details {% if not ir.variant %}open{% endif %}>
+        <summary class="muted">{% if ir.variant %}Change link{% else %}Link to a product{% endif %}</summary>
+        {% include "orders/_link_form.html" with listing_id=ir.item.listing_id pairs=ir.item.pairs %}
+      </details>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </article>
+
+  <article class="card">
+    <h2>From Etsy</h2>
+    <p class="card-sub">The raw records behind the numbers.</p>
+    <table class="breakdown">
+      <tbody>
+        <tr><td>Items before discount</td><td class="n">{{ receipt.items_total|money }}</td></tr>
+        <tr><td>Discount</td><td class="n">{{ receipt.discount|money }}</td></tr>
+        <tr><td>Shipping charged</td><td class="n">{{ receipt.shipping|money }}</td></tr>
+        <tr><td>Sales tax</td><td class="n">{{ receipt.tax|money }}</td></tr>
+        <tr><td>Grand total</td><td class="n">{{ receipt.grandtotal|money }}</td></tr>
+        {% for p in payments %}
+        <tr><td>Payment {{ p.status }}<span class="line-detail">gross {{ p.amount_gross|money }}, fees {{ p.amount_fees|money }}{% if p.adjusted_gross is not None %}, after adjustments {{ p.adjusted_gross|money }} / fees {{ p.adjusted_fees|money }}{% endif %}</span></td><td class="n">{{ p.amount_net|money }} net</td></tr>
+        {% empty %}<tr><td colspan="2" class="muted">No payment record yet.</td></tr>
+        {% endfor %}
+        {% for e in ledger %}
+        <tr><td>{{ e.description|default:e.ledger_type }}<span class="line-detail">ledger · {{ e.ledger_type }} · {{ e.created|date:"M j" }}</span></td><td class="n">{{ e.amount|money }}</td></tr>
+        {% empty %}<tr><td colspan="2" class="muted">No ledger entries tied to this order yet, so Etsy's transaction and listing fees are estimates.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </article>
+</div>
+{% endblock %}

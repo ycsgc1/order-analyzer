@@ -1,0 +1,47 @@
+{% extends "costing/base.html" %}
+{% load costing_extras %}
+{% block title %}Packaging{% endblock %}
+{% block content %}
+<h1>Packaging</h1>
+<p class="lede">The order kit goes in every order once. A package is how a one-item order ships: the mailer or box, packing material, and a typical label cost.</p>
+
+<section class="panel" id="kit">
+  <h2>Order kit <span class="card-total">{{ ctx.kit.total|money }} per order</span></h2>
+  <p class="help">Things that go in once per order, however many items are in it (bubble level, insert card…). Things that go with each item, like alcohol pads or strips, belong in the product's recipe instead.</p>
+  {% if ctx.kit.warnings %}<p class="msg warning">{{ ctx.kit.warnings|join:"; " }}.</p>{% endif %}
+  <form method="post" action="{% url 'kit_save' %}">
+    {% csrf_token %}
+    {% include "costing/_lines.html" with lines=kit_lines %}
+    <button class="btn primary">Save order kit</button>
+  </form>
+</section>
+
+<section class="panel" id="packages">
+  <h2>Packages</h2>
+  {% if packages %}
+  <div class="table-wrap">
+  <table class="data">
+    <thead><tr><th>Package</th><th>Contents</th><th class="n">Packaging</th><th class="n">Label</th><th class="n">Total</th><th class="n">Used by</th></tr></thead>
+    <tbody>
+    {% for p in packages %}
+      <tr>
+        <td><a href="{% url 'package' p.pk %}">{{ p.name }}</a></td>
+        <td>{% for ln in p.breakdown.lines %}{{ ln.label }}{% if not forloop.last %}, {% endif %}{% empty %}<span class="muted">nothing yet</span>{% endfor %}</td>
+        <td class="n">{{ p.breakdown.total|money }}{% if p.breakdown.warnings %} <span class="badge warn">price missing</span>{% endif %}</td>
+        <td class="n">{% if p.label_cost is None %}<span class="badge warn">not set</span>{% else %}{{ p.label_cost|money }}{% endif %}</td>
+        <td class="n strong">{{ p.total|money }}{% if p.label_cost is None %}+{% endif %}</td>
+        <td class="n">{{ p.used }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No packages yet.</p>{% endif %}
+  <h3>Add a package</h3>
+  <form method="post" action="{% url 'package_new' %}" class="stack inline-form">
+    {% csrf_token %}
+    {{ package_form.as_div }}
+    <div><button class="btn primary">Add package</button></div>
+  </form>
+</section>
+{% endblock %}

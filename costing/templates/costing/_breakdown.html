@@ -1,0 +1,22 @@
+{% load costing_extras %}{# A signed profit breakdown, sale and regular side by side. Needs: pairs, sale (bool), total_sale, total_regular #}
+<table class="breakdown">
+  <thead>
+    <tr><th></th>{% if sale %}<th class="n">Sale</th>{% endif %}<th class="n">Regular</th></tr>
+  </thead>
+  <tbody>
+  {% for s, r in pairs %}
+    <tr class="{% if s.amount is None %}unset{% endif %}">
+      <td><span class="line-label">{{ s.label }}</span>{% if s.detail %}<span class="line-detail">{{ s.detail }}</span>{% endif %}</td>
+      {% if sale %}<td class="n {% if s.amount < 0 %}out{% endif %}">{% if s.amount is None %}not set{% else %}{{ s.amount|money }}{% endif %}</td>{% endif %}
+      <td class="n {% if r.amount < 0 %}out{% endif %}">{% if r.amount is None %}not set{% else %}{{ r.amount|money }}{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+  <tfoot>
+    <tr>
+      <th>Profit</th>
+      {% if sale %}<th class="n {% if total_sale.profit < 0 %}neg{% endif %}">{{ total_sale.profit|money }}<span class="margin">{{ total_sale.margin|pct }} margin</span></th>{% endif %}
+      <th class="n {% if total_regular.profit < 0 %}neg{% endif %}">{{ total_regular.profit|money }}<span class="margin">{{ total_regular.margin|pct }} margin</span></th>
+    </tr>
+  </tfoot>
+</table>

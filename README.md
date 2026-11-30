@@ -1,0 +1,95 @@
+# Order Analyzer
+
+The 3D Mountables profit tool. It answers two questions:
+
+1. **What does each item really cost, and what's left after Etsy?** (Products, Supplies,
+   Packaging.) Unit cost from supply purchases and per-size recipes, item profit, and the profit on
+   a one-item order.
+2. **What did each real order make?** (Orders, Etsy.) Orders, payments and fees are pulled from
+   the Etsy API. Each order line is matched to its costed variant to give per-order profit.
+
+It started as the unit cost calculator (plan: `../14-unit-cost-calculator-plan.md`). It runs on
+sabelmore-core as a TrueNAS custom app at **https://orders.sabelmore.com**, behind Authentik. See
+[deploy/DEPLOY.md](deploy/DEPLOY.md). What's next is in [ROADMAP.md](ROADMAP.md).
+
+## Using it
+
+| Page | What it's for |
+|---|---|
+| **Orders** | Every Etsy order with revenue, Etsy's fees, costs, profit and margin, filterable by month. Open one for the full breakdown and to link its items. |
+| **Products** | Each product and size: price, sale price, unit cost, item profit, one-item-order profit, and what's still missing. |
+| **Supplies** | Things you buy. A purchase records quantity and the total paid including tax and shipping; the newest purchase sets the cost per unit. |
+| **Packaging** | The order kit (once per order) and packages: mailer or box, packing material, and a typical label cost. |
+| **Etsy** | Connect, sync, link listings to products, and check what Etsy's ledger sends. |
+| **Settings** | Etsy fee rates; optional filament waste, electricity and labour. Blank optional costs are left out. |
+| **Backup** | Export everything as one zip (JSON + CSVs + photos), or import one. |
+
+The **sale bar** at the top of every page sets the shop-wide sale % and the Offsite Ads and
+Share & Save switches for the Products numbers.
+
+### How order profit is worked out
+
+- **Money in:** items after discounts, plus shipping charged and any gift wrap, minus refunds.
+  Sales tax isn't counted because Etsy passes it to the state.
+- **Etsy fees:**
+  - **Actual** when the sync has them: the payment's processing fee, and the ledger's fee entries
+    tied to the order (transaction, Offsite Ads…).
+  - Otherwise **estimated** from Settings, and the order is flagged "fees estimated".
+  - The **Etsy page's "Ledger check"** shows what types the ledger actually sends.
+- **Costs:**
+  - Each item's unit cost × quantity. An item is matched by your link, or automatically when a
+    product has its Etsy listing ID and either one variant or a variant named like the Etsy option.
+  - The order kit, once per order.
+  - Packaging and a label estimate from the costliest package among the items. Actual Pirate
+    Ship label costs come later (roadmap).
+
+## Data
+
+- **On the NAS** everything is in `/mnt/HDDs/Applications/order-analyzer` (the container's
+  `/data`): the SQLite database, photos, safety copies, and a **nightly export zip** at 3 a.m.
+  (the last 14 are kept). The `Applications` dataset has 3-month snapshots.
+- **Export** (Backup page) is one zip:
+  - `unit-costs.json` holds every costing record and your item links.
+  - `csv/` has the same tables plus `costs-summary.csv`, `orders.csv` and `order-items.csv`
+    with computed profit.
+  - `photos/` holds the photos.
+- **Import** replaces the costing data and links. It saves a safety copy first. Orders are never
+  in the import because the sync pulls them again.
+- **Never exported:** the Etsy keys and sign-in tokens. They stay in the NAS database.
+
+## Running it locally
+
+For development. **The NAS is the live copy:** a local run uses its own `data/` folder, which is
+not the NAS data.
+
+```bash
+uv sync                                    # Python 3.12+; makes .venv
+uv run python manage.py migrate
+uv run python manage.py runserver 8766     # http://localhost:8766
+uv run python manage.py etsy_sync          # one Etsy pull (needs the Etsy page set up locally)
+uv run python manage.py test               # 35 tests: costing maths, recipes, export round-trip,
+                                           # Etsy sign-in, sync, fee matching, pages
+```
+
+After changing dependencies in `pyproject.toml`, refresh the pinned list the image installs from:
+`uv export --frozen --no-hashes --no-dev --no-emit-project -o requirements.txt`.
+
+## Releasing
+
+- Push to `main`: GitHub Actions tests it, then builds `ghcr.io/ycsgc1/order-analyzer:main`.
+- Tag `vX.Y.Z`: the image is tagged `:X.Y.Z` and `:latest`. The NAS runs `:latest`, so update the
+  TrueNAS app to pull it.
+
+## Code map
+
+| Path | What |
+|---|---|
+| `costing/calc.py` | All the money maths: pure functions, no database |
+| `costing/engine.py` | Costing data → calc inputs (latest purchase prices, recipe rules, packages) |
+| `costing/portability.py` | Export and import zip |
+| `orders/etsy.py` | Read-only Etsy API client (OAuth with PKCE, paging, rate limits) |
+| `orders/sync.py` | Pulls receipts, payments, ledger entries and listings; upserts by Etsy ID |
+| `orders/analysis.py` | Matches order lines to variants and builds each order's profit |
+| `orders/management/commands/etsy_sync.py` | One sync, or `--loop` for the sync container (plus nightly export) |
+| `Dockerfile`, `docker/entrypoint.sh` | The image: `web` or `sync` |
+| `deploy/` | TrueNAS app YAML and the deploy steps |

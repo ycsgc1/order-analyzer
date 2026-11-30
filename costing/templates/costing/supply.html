@@ -1,0 +1,77 @@
+{% extends "costing/base.html" %}
+{% load costing_extras %}
+{% block title %}{{ supply.name }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="{% url 'supplies' %}">← All supplies</a></p>
+
+<section class="product-head">
+  {% include "costing/_photo.html" with obj=supply kind="supply" %}
+  <div class="product-title">
+    <h1>{{ supply.name }}</h1>
+    <p class="meta"><span class="badge">{{ supply.get_category_display }}</span> Counted in <strong>{{ supply.unit }}</strong></p>
+    <p class="big-number">{% if unit_cost is None %}<span class="badge warn">No purchase recorded yet</span>{% else %}{{ unit_cost|unitmoney }} <span>per {{ supply.unit }}</span>{% endif %}</p>
+    {% if supply.notes %}<p class="notes">{{ supply.notes|linebreaksbr }}</p>{% endif %}
+  </div>
+</section>
+
+<section class="panel" id="purchases">
+  <h2>Purchases</h2>
+  <p class="help">Record each time you buy it. The newest purchase sets the cost for every product that uses it. Put in the
+    <strong>total you paid, including tax and shipping</strong>, and how many {{ supply.unit }} you got
+    (e.g. a 1 kg spool is 1000 g; 4 packs of 14 pairs is 56 pairs).</p>
+  {% if purchases %}
+  <div class="table-wrap">
+  <table class="data">
+    <thead><tr><th>Date</th><th>Vendor</th><th class="n">Quantity</th><th class="n">Total paid</th><th class="n">Per {{ supply.unit }}</th><th>Notes</th><th></th></tr></thead>
+    <tbody>
+    {% for p in purchases %}
+      <tr class="{% if forloop.first %}chosen{% endif %}">
+        <td>{{ p.date|date:"M j, Y" }}{% if forloop.first %} <span class="badge">current</span>{% endif %}</td>
+        <td>{{ p.vendor }}</td>
+        <td class="n">{{ p.quantity|num }} {{ supply.unit }}</td>
+        <td class="n">{{ p.total_paid|money }}</td>
+        <td class="n">{{ p.unit_cost|unitmoney }}</td>
+        <td>{{ p.notes }}</td>
+        <td class="row-actions">
+          <a class="btn small ghost" href="{% url 'purchase_edit' p.pk %}">Edit</a>
+          <form method="post" action="{% url 'purchase_delete' p.pk %}" data-confirm="Delete this purchase?">{% csrf_token %}<button class="btn small ghost">Delete</button></form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  <h3>Add a purchase</h3>
+  <form method="post" action="{% url 'purchase_add' supply.pk %}" class="stack inline-form">
+    {% csrf_token %}
+    {{ purchase_form.as_div }}
+    <div><button class="btn primary">Add purchase</button></div>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Used in</h2>
+  {% if in_products or in_packages or in_kit %}
+  <ul class="plain">
+    {% for p in in_products %}<li><a href="{% url 'product' p.pk %}#recipe">{{ p.name }}</a> <span class="muted">recipe</span></li>{% endfor %}
+    {% for p in in_packages %}<li><a href="{% url 'package' p.pk %}">{{ p.name }}</a> <span class="muted">package</span></li>{% endfor %}
+    {% if in_kit %}<li><a href="{% url 'packaging' %}#kit">Order kit</a> <span class="muted">every order</span></li>{% endif %}
+  </ul>
+  {% else %}<p class="muted">Not used anywhere yet.</p>{% endif %}
+</section>
+
+<section class="panel">
+  <h2>Details</h2>
+  <form method="post" action="{% url 'supply_update' supply.pk %}" class="stack two-col">
+    {% csrf_token %}
+    {{ form.as_div }}
+    <div><button class="btn primary">Save</button></div>
+  </form>
+</section>
+
+<section class="panel danger">
+  <h2>Delete</h2>
+  <form method="post" action="{% url 'supply_delete' supply.pk %}" data-confirm="Delete {{ supply.name }} and its purchase history?">{% csrf_token %}<button class="btn danger">Delete supply</button></form>
+</section>
+{% endblock %}

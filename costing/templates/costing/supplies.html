@@ -1,0 +1,43 @@
+{% extends "costing/base.html" %}
+{% load costing_extras %}
+{% block title %}Supplies{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Supplies</h1>
+    <p class="lede">Everything you buy to make and ship. Each one's cost per unit comes from its latest purchase.</p>
+  </div>
+  <details class="add-box" {% if form.errors %}open{% endif %}>
+    <summary class="btn">+ Add supply</summary>
+    <form method="post" class="stack">
+      {% csrf_token %}
+      {{ form.as_div }}
+      <button class="btn primary">Add</button>
+    </form>
+  </details>
+</div>
+
+{% for group, items in groups %}
+<section class="panel flush">
+  <h2>{{ group }}</h2>
+  <div class="table-wrap">
+  <table class="data">
+    <thead><tr><th class="photo-col"></th><th>Supply</th><th class="n">Cost per unit</th><th>Last bought</th><th class="n">Used in</th></tr></thead>
+    <tbody>
+    {% for s in items %}
+      <tr>
+        <td class="photo-col">{% if s.photo %}<img class="thumb" src="{{ s.photo.url }}" alt="" loading="lazy">{% else %}<span class="thumb empty"></span>{% endif %}</td>
+        <td><a href="{% url 'supply' s.pk %}">{{ s.name }}</a> <span class="unit">{{ s.unit }}</span></td>
+        <td class="n">{% if s.cost is None %}<span class="badge warn">no purchase yet</span>{% else %}{{ s.cost|unitmoney }} / {{ s.unit }}{% endif %}</td>
+        <td>{% if s.last %}{{ s.last.date|date:"M j, Y" }}{% if s.last.vendor %} · {{ s.last.vendor }}{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td class="n">{{ s.used }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% empty %}
+<p class="muted">No supplies yet. Add the first one above.</p>
+{% endfor %}
+{% endblock %}

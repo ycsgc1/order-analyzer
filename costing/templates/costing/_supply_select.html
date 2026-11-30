@@ -1,0 +1,9 @@
+{# A supply picker grouped by category. Needs: name, supplies, selected (optional), blank (optional label) #}
+<select name="{{ name }}"{% if label %} aria-label="{{ label }}"{% endif %}>
+  {% if blank %}<option value="">{{ blank }}</option>{% endif %}
+  {% for group, items in supplies %}
+  <optgroup label="{{ group }}">
+    {% for s in items %}<option value="{{ s.pk }}" {% if s.pk == selected %}selected{% endif %}>{{ s.name }} ({{ s.unit }})</option>{% endfor %}
+  </optgroup>
+  {% endfor %}
+</select>
