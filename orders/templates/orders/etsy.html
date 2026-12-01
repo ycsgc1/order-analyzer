@@ -99,12 +99,12 @@
 
 <section class="panel">
   <h2>Ledger check</h2>
-  <p class="help">What Etsy's payment ledger sends, grouped by type. Negative entries tied to an order whose type mentions a fee are counted as that order's actual fees; until an order has some, its fees are estimates.</p>
+  <p class="help">What Etsy's payment ledger sends, grouped by type, and how each type is treated. Order fees tied to an order (refunds of them included) are that order's actual fees; orders with none use estimates. Listing renewals are tied to orders by listing and time, since Etsy files them under the listing.</p>
   {% if ledger_types %}
   <div class="table-wrap">
   <table class="data compact">
-    <thead><tr><th>Ledger type</th><th>Refers to</th><th class="n">Entries</th><th class="n">Total</th></tr></thead>
-    <tbody>{% for t in ledger_types %}<tr><td>{{ t.ledger_type|default:"—" }}</td><td>{{ t.reference_type|default:"—" }}</td><td class="n">{{ t.n }}</td><td class="n">{{ t.total|money }}</td></tr>{% endfor %}</tbody>
+    <thead><tr><th>Ledger type</th><th>How it's counted</th><th class="n">Entries</th><th class="n">Tied to orders</th><th class="n">Total</th></tr></thead>
+    <tbody>{% for t in ledger_types %}<tr><td>{{ t.ledger_type|default:"—" }}</td><td>{{ t.meaning }}</td><td class="n">{{ t.n }}</td><td class="n">{{ t.tied }}</td><td class="n">{{ t.total|money }}</td></tr>{% endfor %}</tbody>
   </table>
   </div>
   <details><summary class="muted">Latest 40 entries</summary>

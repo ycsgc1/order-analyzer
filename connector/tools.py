@@ -19,7 +19,7 @@ from django.db.models import Count, Max, Sum
 
 from costing import calc, engine
 from costing.models import KitLine, Package, Product, Purchase, RecipeCell, RecipeRow, ShopSettings, Supply, Variant
-from orders import analysis
+from orders import analysis, ledger
 from orders.models import EtsyConnection, ItemLink, LedgerEntry, Listing, Receipt, ReceiptItem, SyncRun
 
 from .models import Change
@@ -313,6 +313,7 @@ def etsy_status(args, key):
                               "orders": r.receipts, "payments": r.payments, "ledger": r.ledger,
                               "listings": r.listings, "message": r.message} for r in SyncRun.objects.all()[:8]],
             "ledger_types": [{"ledger_type": t["ledger_type"], "reference_type": t["reference_type"],
+                              "counted_as": ledger.describe(t["ledger_type"]),
                               "entries": t["n"], "tied_to_orders": t["tied"], "total": money(t["total"])}
                              for t in LedgerEntry.objects.values("ledger_type", "reference_type")
                              .annotate(n=Count("pk"), tied=Count("receipt"), total=Sum("amount")).order_by("-n")[:40]]}

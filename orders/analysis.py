@@ -13,10 +13,10 @@ from decimal import Decimal
 from costing import calc, engine
 from costing.models import Product, Variant
 
+from . import ledger
 from .models import ItemLink, Receipt, ReceiptItem
 
 ZERO = Decimal("0")
-FEE_WORDS = ("fee", "listing", "renew", "offsite", "transaction", "processing")
 
 
 @dataclass
@@ -54,15 +54,9 @@ class OrderResult:
     def revenue(self):
         return self.breakdown.revenue
 
-    @property
-    def fees(self):
-        return sum((ln.amount for ln in self.breakdown.lines if ln.label.startswith(("Etsy", "Payment", "Listing",
-                    "Offsite")) and ln.amount is not None), ZERO)
+    fees: Decimal = ZERO              # all of Etsy's fees on this order (negative)
 
 
-def is_fee(entry) -> bool:
-    text = f"{entry.ledger_type} {entry.description}".lower()
-    return entry.amount is not None and entry.amount < 0 and any(w in text for w in FEE_WORDS)
 
 
 class Analyzer:
@@ -178,37 +172,52 @@ class Analyzer:
                 b.lines.append(calc.Line("Shipping label", -pkg.label_cost,
                                          f"typical label for {pkg.name} (estimate until Pirate Ship import)"))
 
-        # Etsy's fees: ledger entries tied to this order, then the payment's processing fee.
-        fee_entries = [e for e in receipt.ledger.all() if is_fee(e)]
+        # Etsy's fees. Actual where the ledger has entries tied to this order (refunds of fees net
+        # against them), estimated from Settings where it doesn't. Processing comes from the payment.
         base = subtotal + shipping + gift
-        actual = bool(fee_entries)
-        if fee_entries:
-            for e in fee_entries:
-                b.lines.append(calc.Line(f"Etsy: {e.description or e.ledger_type}", e.amount, "actual, from Etsy's ledger"))
+        groups, unknown = {}, []
+        for e in receipt.ledger.all():
+            if e.amount is None:
+                continue
+            kind, label, _refund = ledger.classify(e.ledger_type)
+            if kind == ledger.UNKNOWN and e.amount < 0:
+                unknown.append(e)
+                label = f"Etsy: {e.ledger_type or e.description}"
+            elif kind != ledger.ORDER_FEE:
+                continue
+            total, n = groups.get(label, (ZERO, 0))
+            groups[label] = (total + e.amount, n + 1)
+        fee_lines = []
+        for label, (total, n) in groups.items():
+            fee_lines.append(calc.Line(label, total, "actual, from Etsy's ledger" + (f" ({n} entries)" if n > 1 else "")))
+        line_count = sum(1 for _ in items) or 1
+        if groups:
+            if "Listing renewal" not in groups:
+                fee_lines.append(calc.Line("Listing renewal", -calc.cents(rates.listing_fee * line_count),
+                                           f"estimate: {calc.money(rates.listing_fee)} × {line_count}, not found in the ledger"))
         else:
-            b.lines.append(calc.Line("Etsy transaction fee", -calc.cents(base * calc.pct(rates.transaction_pct)),
-                                     f"estimate: {calc.num(rates.transaction_pct)}% of items + shipping"))
-            qty = sum(ir.item.quantity for ir in items) or 1
-            b.lines.append(calc.Line("Listing renewal", -calc.cents(rates.listing_fee * qty),
-                                     f"estimate: {calc.money(rates.listing_fee)} × {qty} sold"))
-        has_processing = any("processing" in f"{e.ledger_type} {e.description}".lower() for e in fee_entries)
-        if not has_processing:
-            pay = next(iter(receipt.payments.all()), None)
-            fees = None
-            if pay:
-                fees = pay.adjusted_fees if pay.adjusted_fees is not None else pay.amount_fees
-            if fees is not None:
-                b.lines.append(calc.Line("Payment processing", -abs(fees), "actual, from Etsy's payment record"))
-                actual = True
-            else:
-                taxed = base + (receipt.tax or ZERO)
-                b.lines.append(calc.Line("Payment processing", -calc.cents(taxed * calc.pct(rates.processing_pct)
-                                                                         + rates.processing_fixed),
-                                         f"estimate: {calc.num(rates.processing_pct)}% + "
-                                         f"{calc.money(rates.processing_fixed)}"))
-        if not fee_entries:
             flags.append("fees estimated")
-        return OrderResult(receipt, items, b, flags, fees_actual=actual)
+            fee_lines.append(calc.Line("Etsy transaction fee", -calc.cents(base * calc.pct(rates.transaction_pct)),
+                                       f"estimate: {calc.num(rates.transaction_pct)}% of items + shipping"))
+            qty = sum(ir.item.quantity for ir in items) or 1
+            fee_lines.append(calc.Line("Listing renewal", -calc.cents(rates.listing_fee * qty),
+                                       f"estimate: {calc.money(rates.listing_fee)} × {qty} sold"))
+        if unknown:
+            flags.append("unknown ledger type")
+        pay = next(iter(receipt.payments.all()), None)
+        processing = None
+        if pay:
+            processing = pay.adjusted_fees if pay.adjusted_fees is not None else pay.amount_fees
+        if processing is not None:
+            fee_lines.append(calc.Line("Payment processing", -abs(processing), "actual, from Etsy's payment record"))
+        else:
+            taxed = base + (receipt.tax or ZERO)
+            fee_lines.append(calc.Line("Payment processing", -calc.cents(taxed * calc.pct(rates.processing_pct)
+                                                                       + rates.processing_fixed),
+                                       f"estimate: {calc.num(rates.processing_pct)}% + {calc.money(rates.processing_fixed)}"))
+        b.lines += fee_lines
+        fees = sum((ln.amount for ln in fee_lines), ZERO)
+        return OrderResult(receipt, items, b, flags, fees_actual=bool(groups) or processing is not None, fees=fees)
 
     def orders(self, receipts) -> list[OrderResult]:
         return [self.order(r) for r in receipts]

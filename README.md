@@ -34,9 +34,16 @@ Share & Save switches for the Products numbers.
   Sales tax isn't counted because Etsy passes it to the state.
 - **Etsy fees:**
   - **Actual** when the sync has them: the payment's processing fee, and the ledger's fee entries
-    tied to the order (transaction, Offsite Ads…).
-  - Otherwise **estimated** from Settings, and the order is flagged "fees estimated".
-  - The **Etsy page's "Ledger check"** shows what types the ledger actually sends.
+    tied to the order (transaction, shipping transaction, extra quantity, Offsite Ads, buyer fee,
+    and fee refunds).
+  - Sold-listing renewals are tied to the order that sold the listing at that time, because Etsy
+    files them under the listing.
+  - Which ledger types count is listed in `orders/ledger.py`. It was built from the shop's real
+    ledger.
+  - Sales tax, payouts and Etsy Ads (daily `prolist` charges) are not order fees.
+  - With no ledger data, fees are **estimated** from Settings and the order is flagged "fees
+    estimated".
+  - The **Etsy page's "Ledger check"** shows every type and how it's counted.
 - **Costs:**
   - Each item's unit cost × quantity. An item is matched by your link, or automatically when a
     product has its Etsy listing ID and either one variant or a variant named like the Etsy option.

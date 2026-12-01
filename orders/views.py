@@ -11,7 +11,7 @@ from django.views.decorators.http import require_POST
 
 from costing.models import Product, Variant
 
-from . import analysis
+from . import analysis, ledger
 from .etsy import Client, EtsyError
 from .models import EtsyConnection, ItemLink, LedgerEntry, Listing, Receipt, ReceiptItem, SyncRun
 
@@ -103,8 +103,10 @@ def etsy(request):
             entry["pairs"].update(it.pairs)
     for entry in pending.values():
         entry["pairs"] = [p for p, _ in entry["pairs"].most_common(12)]
-    ledger_types = (LedgerEntry.objects.values("ledger_type", "reference_type")
-                    .annotate(n=Count("pk"), total=Sum("amount")).order_by("-n")[:30])
+    ledger_types = list(LedgerEntry.objects.values("ledger_type", "reference_type")
+                        .annotate(n=Count("pk"), tied=Count("receipt"), total=Sum("amount")).order_by("-n")[:40])
+    for t in ledger_types:
+        t["meaning"] = ledger.describe(t["ledger_type"])
     return render(request, "orders/etsy.html", {
         "conn": conn, "keys_from_env": bool(settings.ETSY_KEYSTRING and settings.ETSY_SHARED_SECRET),
         "keys_set": bool((settings.ETSY_KEYSTRING or conn.keystring) and (settings.ETSY_SHARED_SECRET or conn.shared_secret)),

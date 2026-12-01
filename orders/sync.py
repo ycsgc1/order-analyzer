@@ -13,6 +13,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .etsy import Client, EtsyError
+from . import ledger
 from .models import EtsyConnection, LedgerEntry, Listing, Payment, Receipt, ReceiptItem, SyncRun
 
 log = logging.getLogger("orders.sync")
@@ -123,6 +124,27 @@ def save_ledger(e: dict) -> LedgerEntry:
     return obj
 
 
+def link_renewals() -> int:
+    """Etsy ties a sold listing's $0.20 renewal to the LISTING, not the order. Tie each one to the
+    order that sold that listing closest in time (within a day), at most one per matching order line."""
+    linked = 0
+    pending = (LedgerEntry.objects.filter(ledger_type__in=ledger.RENEWALS, receipt__isnull=True,
+                                          reference_id__isnull=False).order_by("created"))
+    for e in pending:
+        window = (e.created - timedelta(days=1), e.created + timedelta(days=1))
+        items = (ReceiptItem.objects.filter(listing_id=e.reference_id, receipt__created__range=window)
+                 .select_related("receipt"))
+        for it in sorted(items, key=lambda i: abs(i.receipt.created - e.created)):
+            used = LedgerEntry.objects.filter(receipt=it.receipt, ledger_type__in=ledger.RENEWALS,
+                                              reference_id=e.reference_id).count()
+            lines = ReceiptItem.objects.filter(receipt=it.receipt, listing_id=e.reference_id).count()
+            if used < lines:
+                LedgerEntry.objects.filter(pk=e.pk).update(receipt=it.receipt)
+                linked += 1
+                break
+    return linked
+
+
 def save_listing(li: dict) -> Listing:
     obj, _ = Listing.objects.update_or_create(listing_id=li["listing_id"], defaults={
         "title": (li.get("title") or "")[:300],
@@ -198,6 +220,7 @@ def run(client: Client | None = None, trigger="schedule") -> SyncRun:
                     save_ledger(e)
                     result.ledger += 1
                 lstart = lend
+            link_renewals()
             conn.ledger_synced_to = now
         except EtsyError as e:
             notes.append(f"Ledger (fees) not pulled: {e}")

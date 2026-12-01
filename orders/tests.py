@@ -168,7 +168,7 @@ class SyncTests(TempData):
         self.assertEqual(LedgerEntry.objects.count(), 3)
         self.assertEqual(LedgerEntry.objects.get(pk=1).receipt_id, r.pk)        # via the transaction
         self.assertEqual(LedgerEntry.objects.get(pk=1).amount, D("-1.04"))
-        self.assertIsNone(LedgerEntry.objects.get(pk=2).receipt_id)             # listing fee: no order
+        self.assertEqual(LedgerEntry.objects.get(pk=2).receipt_id, r.pk)        # renewal: tied by listing + time
         self.assertEqual(LedgerEntry.objects.get(pk=3).receipt_id, r.pk)
         for _method, _url, headers, _form in fake.calls:
             self.assertEqual(headers["x-api-key"], "key123:secret456")
@@ -210,6 +210,7 @@ class AnalysisTests(TempData):
         sync.save_payment(PAYMENT)
         for e in LEDGER:
             sync.save_ledger(e)
+        sync.link_renewals()
         pla = Supply.objects.create(name="PLA", category="filament", unit="g")
         Purchase.objects.create(supply=pla, quantity=D("1000"), total_paid=D("20"))
         mailer = Supply.objects.create(name="Mailer", category="packaging")
@@ -234,11 +235,13 @@ class AnalysisTests(TempData):
         self.assertEqual(lines["Order kit"], D("-0.50"))
         self.assertEqual(lines["Packaging"], D("-0.30"))
         self.assertEqual(lines["Shipping label"], D("-4.00"))
-        self.assertEqual(lines["Etsy: Transaction fee"], D("-1.04"))           # actual, from the ledger
+        self.assertEqual(lines["Etsy transaction fee"], D("-1.04"))            # actual, from the ledger
+        self.assertEqual(lines["Listing renewal"], D("-0.40"))                 # actual, tied by listing + time
         self.assertEqual(lines["Payment processing"], D("-0.76"))              # actual, from the payment
-        self.assertNotIn("Etsy: Payment", lines)                                # sale credit isn't a fee
-        # 12 + 3.99 − 2 − 0.5 − 0.3 − 4 − 1.04 − 0.76
-        self.assertEqual(res.profit, D("7.39"))
+        self.assertEqual(len([ln for ln in res.breakdown.lines if ln.amount and ln.amount > 0]), 2)  # sale credit isn't a fee
+        # 12 + 3.99 − 2 − 0.5 − 0.3 − 4 − 1.04 − 0.40 − 0.76
+        self.assertEqual(res.profit, D("6.99"))
+        self.assertEqual(res.fees, D("-2.20"))
         self.assertEqual(res.revenue, D("15.99"))
         self.assertEqual(res.flags, [])
 
@@ -258,6 +261,36 @@ class AnalysisTests(TempData):
         self.assertIsNone(res.items[0].unit_cost)
         self.assertIn("no recipe", res.flags)
         self.assertIsNone({ln.label: ln.amount for ln in res.breakdown.lines}["Cost: Minifig · 9 figs"])
+
+    def test_fee_refunds_net_and_tax_is_ignored(self):
+        sync.save_ledger({"entry_id": 10, "amount": 50, "currency": "USD", "description": "transaction_refund",
+                          "ledger_type": "transaction_refund", "reference_type": "transaction", "reference_id": "9001",
+                          "created_timestamp": 1764000200})
+        sync.save_ledger({"entry_id": 11, "amount": -100, "currency": "USD", "description": "sales_tax",
+                          "ledger_type": "sales_tax", "reference_type": "receipt", "reference_id": 3500000001,
+                          "created_timestamp": 1764000200})
+        lines = {ln.label: ln.amount for ln in analysis.Analyzer().order(Receipt.objects.get()).breakdown.lines}
+        self.assertEqual(lines["Etsy transaction fee"], D("-0.54"))            # −1.04 + 0.50 refunded
+        self.assertNotIn("sales tax", " ".join(lines).lower())
+
+    def test_ledger_types_are_classified(self):
+        from . import ledger
+        self.assertEqual(ledger.classify("offsite_ads_fee_refund")[0::2], (ledger.ORDER_FEE, True))
+        self.assertEqual(ledger.classify("sales_tax")[0], ledger.NOT_A_FEE)
+        self.assertEqual(ledger.classify("DISBURSE2")[0], ledger.NOT_A_FEE)
+        self.assertEqual(ledger.classify("PAYMENT_PROCESSING_FEE")[0], ledger.NOT_A_FEE)
+        self.assertEqual(ledger.classify("prolist")[0], ledger.OVERHEAD)
+        self.assertEqual(ledger.classify("something_new")[0], ledger.UNKNOWN)
+
+    def test_renewals_go_one_per_order(self):
+        second = {**RECEIPT, "receipt_id": 3500000005, "created_timestamp": 1764000500,
+                  "transactions": [{**RECEIPT["transactions"][0], "transaction_id": 9005}]}
+        sync.save_receipt(second)
+        sync.save_ledger({"entry_id": 20, "amount": -20, "currency": "USD", "description": "renew_sold_auto",
+                          "ledger_type": "renew_sold_auto", "reference_type": "listing", "reference_id": 555,
+                          "created_timestamp": 1764000090})     # closest to the FIRST order…
+        sync.link_renewals()
+        self.assertEqual(LedgerEntry.objects.get(pk=20).receipt_id, 3500000005)   # …which already has its one
 
     def test_canceled_order_is_shown_but_not_counted(self):
         Receipt.objects.filter(pk=RECEIPT["receipt_id"]).update(status="Canceled")

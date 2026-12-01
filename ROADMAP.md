@@ -25,19 +25,21 @@
   - canceled orders are shown but left out of totals
   - the TrueNAS YAML pins the image version
 
+- **v0.3.2 (2026-11-30), fee matching checked against the real ledger:**
+  - explicit ledger types in `orders/ledger.py`
+  - fee refunds counted
+  - sold-listing renewals tied to orders
+  - readable fee labels, and the Ledger check shows how each type counts
+
 ## Next
 
-- [ ] **Check the fee matching against real data.** After the first sync, look at the Etsy page's
-      "Ledger check":
-      - confirm which ledger types are fees and that they link to orders
-      - confirm the Offsite Ads entries
-      - confirm that ledger amounts are in cents
-      - tune `FEE_WORDS` / `is_fee` in `orders/analysis.py` if anything's off
 - [ ] **Pirate Ship labels.** Pirate Ship has no API. Import its Shipments export (CSV) and match
       by Etsy order number, falling back to tracking number. This replaces the label estimate with
       the real cost, including later USPS adjustments.
 - [ ] **Multi-item quotes.** A calculator for any mix of items in one order.
-- [ ] **Monthly view.** Profit by month and by product from real orders.
+- [ ] **Monthly view.** Profit by month and by product from real orders, minus the shop costs
+      that aren't tied to one order: Etsy Ads (`prolist`, $111.73 in the first 90 days of ledger)
+      and listing fees and expired-listing renewals.
 
 ## Later
 
