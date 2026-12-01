@@ -15,10 +15,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY manage.py ./
-COPY orderanalyzer ./orderanalyzer
-COPY costing ./costing
-COPY orders ./orders
+# Everything not in .dockerignore (so a new app folder can't be left out by mistake).
+COPY . .
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint
 RUN chmod 0755 /usr/local/bin/entrypoint && mkdir -p /data && chown 568:568 /data
 

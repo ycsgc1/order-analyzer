@@ -56,6 +56,25 @@ jobs:
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+      # Build once and smoke-test it BEFORE anything is published: it must start read-only as
+      # uid 568, migrate and answer /healthz.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: order-analyzer:candidate
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test
+        run: |
+          docker run -d --name oa --user 568:568 --read-only --tmpfs /tmp --tmpfs /data:uid=568,gid=568 \
+            -p 8000:8000 order-analyzer:candidate
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/healthz; then docker rm -f oa; exit 0; fi
+            sleep 2
+          done
+          docker logs oa; exit 1
       - id: build
         uses: docker/build-push-action@v6
         with:
@@ -65,11 +84,3 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
-      # Smoke test: the pushed image starts read-only as uid 568, migrates and answers /healthz.
-      - name: Smoke test
-        run: |
-          docker run -d --name oa --user 568:568 --read-only --tmpfs /tmp --tmpfs /data:uid=568,gid=568 \
-            -p 8000:8000 "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}"
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/healthz && exit 0; sleep 2; done
-          docker logs oa; exit 1
