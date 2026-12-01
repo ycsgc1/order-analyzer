@@ -56,6 +56,11 @@
     overwrite it) and starts it within a minute; an earlier date saved before 0.5.1 is queued
     on upgrade
 
+- **v0.5.2 (2026-11-30), no more "database is locked":** SQLite transactions take the write lock
+  up front (IMMEDIATE) and the file runs in WAL mode, so the web app, the connector and a long
+  sync wait for each other instead of failing (the first January backfill died on this). Products
+  can be marked "nothing to cost" (a design fee).
+
 ## Next
 
 - [ ] **Pirate Ship refreshes.** Re-import monthly; USPS adjustments show up as changed costs.

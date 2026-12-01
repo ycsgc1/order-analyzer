@@ -89,8 +89,8 @@ Tokens refresh on their own. If the app sits unused for 90 days, click Connect a
 
 ## Updating
 
-1. Tag a release (`git tag -a v0.5.1 -m … && git push origin v0.5.1`). GitHub Actions tests it,
-   builds the image, starts it and checks it, and only then publishes `:0.5.1` (and `:latest`).
+1. Tag a release (`git tag -a v0.5.2 -m … && git push origin v0.5.2`). GitHub Actions tests it,
+   builds the image, starts it and checks it, and only then publishes `:0.5.2` (and `:latest`).
 2. In TrueNAS, open **order-analyzer → Edit**. In the YAML, change the image tag on **both**
    services (`web` and `sync`) to the new version, then **Save**. TrueNAS pulls it and restarts.
    Migrations run when the web container starts.

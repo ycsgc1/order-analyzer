@@ -83,7 +83,11 @@ DATABASES = {
         # The file name predates the rename; keeping it means old data folders open as-is.
         "NAME": DATA_DIR / "unit-costs.sqlite3",
         # The web and sync containers share the file; wait for each other instead of failing.
-        "OPTIONS": {"timeout": 30},
+        # IMMEDIATE: a transaction takes the write lock up front, so it waits (timeout) instead of
+        # failing at once with "database is locked" when it upgrades from read to write while the
+        # sync is writing. WAL: pages keep reading while a sync writes.
+        "OPTIONS": {"timeout": 30, "transaction_mode": "IMMEDIATE",
+                    "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"},
     }
 }
 

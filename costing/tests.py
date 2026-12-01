@@ -72,6 +72,14 @@ class CalcTests(TestCase):
         self.assertFalse(b.complete)
         self.assertEqual(b.total, D("0"))
 
+    def test_a_fee_has_nothing_to_cost(self):
+        from costing import engine
+        from costing.models import Product, Variant
+        fee = Product.objects.create(name="Design Fee", no_materials=True)
+        v = Variant.objects.create(product=fee, price=D("25"))
+        r = engine.Context().evaluate(fee, v)
+        self.assertEqual((r.flags, r.cost.total), ([], D("0")))
+
     def test_missing_shipping_and_label(self):
         b = calc.order_profit(D("10"), None, self.cost("1"), calc.Breakdown(), calc.Breakdown(), "Mailer", None,
                               self.rates)

@@ -154,6 +154,8 @@ class Product(models.Model):
     sale_pct_override = pct_field(verbose_name="Sale % for this product",
                                   help_text="Leave blank to use the shop sale in the top bar.")
     active = models.BooleanField(default=True, help_text="Untick to hide it from the products table.")
+    no_materials = models.BooleanField(default=False, verbose_name="Nothing to cost",
+                                       help_text="A fee or service with no materials or shipping (e.g. a design fee).")
     notes = models.TextField(blank=True)
 
     class Meta:

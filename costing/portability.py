@@ -43,7 +43,7 @@ TABLES = [
     ("package_lines", PackageLine, ["id", "package_id", "supply_id", "quantity"]),
     ("kit_lines", KitLine, ["id", "supply_id", "quantity"]),
     ("products", Product, ["id", "name", "listing_id", "category", "shipping_charged", "package_id",
-                           "sale_pct_override", "active", "notes", "photo"]),
+                           "sale_pct_override", "active", "no_materials", "notes", "photo"]),
     ("variants", Variant, ["id", "product_id", "name", "sort", "price", "units_per_plate",
                            "print_hours_per_plate", "labour_minutes", "package_id"]),
     ("recipe_rows", RecipeRow, ["id", "product_id", "supply_id", "per_plate", "base_qty", "sort"]),

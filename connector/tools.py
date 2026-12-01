@@ -434,13 +434,15 @@ def add_product(args, key):
     return {"product_id": p.pk, "variant_id": v.pk}
 
 
-PRODUCT_FIELDS = ["name", "listing_id", "category", "shipping_charged", "package_id", "active", "notes"]
+PRODUCT_FIELDS = ["name", "listing_id", "category", "shipping_charged", "package_id", "active", "no_materials", "notes"]
 
 
 @tool("update_product", "Change a product's details: name, Etsy listing ID, category, shipping charged to the "
       "buyer, which package it ships in, whether it's shown (active), notes. Pass null to clear a value.",
       {"product_id": INT, "name": STR, "listing_id": {"type": ["integer", "null"]}, "category": STR,
-       "shipping_charged": NUM, "package_id": {"type": ["integer", "null"]}, "active": {"type": "boolean"}, "notes": STR},
+       "shipping_charged": NUM, "package_id": {"type": ["integer", "null"]}, "active": {"type": "boolean"},
+       "no_materials": {"type": "boolean", "description": "a fee or service: nothing to cost, nothing to ship"},
+       "notes": STR},
       ["product_id"], write=True)
 def update_product(args, key):
     p = get(Product, args["product_id"], "product")

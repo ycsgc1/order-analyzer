@@ -46,7 +46,7 @@ class ProductForm(forms.ModelForm):
     class Meta:
         model = Product
         fields = ["name", "listing_id", "category", "shipping_charged", "package", "sale_pct_override",
-                  "active", "notes"]
+                  "active", "no_materials", "notes"]
         widgets = {"notes": forms.Textarea(attrs={"rows": 3})}
 
 

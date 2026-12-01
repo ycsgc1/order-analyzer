@@ -85,16 +85,17 @@ class Context:
 
         if variant.price is None:
             r.flags.append("no price")
-        if not materials:
+        if not materials and not product.no_materials:
             r.flags.append("no recipe")
         if any(m.unit_cost is None for m in materials):
             r.flags.append("supply price missing")
-        if product.shipping_charged is None:
-            r.flags.append("shipping not set")
-        if pkg is None:
-            r.flags.append("no package")
-        elif pkg.label_cost is None:
-            r.flags.append("no label cost")
+        if not product.no_materials:         # a fee ships nothing of its own
+            if product.shipping_charged is None:
+                r.flags.append("shipping not set")
+            if pkg is None:
+                r.flags.append("no package")
+            elif pkg.label_cost is None:
+                r.flags.append("no label cost")
 
         if variant.price is not None:
             r.sale_price = calc.sale_price(variant.price, sale_pct)
