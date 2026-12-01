@@ -40,6 +40,7 @@ class OrderResult:
     breakdown: calc.Breakdown
     flags: list[str] = field(default_factory=list)
     fees_actual: bool = False
+    counted: bool = True              # False for canceled orders: shown, but not in totals
 
     @property
     def profit(self):
@@ -107,6 +108,10 @@ class Analyzer:
         return self._results[variant.pk]
 
     def order(self, receipt: Receipt) -> OrderResult:
+        if receipt.canceled:
+            items = [ItemResult(it, *self.match(it)) for it in receipt.items.all()]
+            b = calc.Breakdown(lines=[calc.Line("Canceled", ZERO, "not counted: no sale, no fees, no costs")])
+            return OrderResult(receipt, items, b, ["canceled"], counted=False)
         rates = self.ctx.rates
         b = calc.Breakdown()
         flags = []

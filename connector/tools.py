@@ -266,9 +266,11 @@ def list_orders(args, key):
         qs = qs.filter(created__date__gte=start, created__date__lt=date(y + (m == 12), m % 12 + 1, 1))
     limit = max(1, min(int(args.get("limit") or 50), 500))
     results = analysis.Analyzer().orders(qs[:limit])
-    total_rev = sum((o.revenue for o in results), Decimal("0"))
-    total_profit = sum((o.profit for o in results), Decimal("0"))
-    return {"count": len(results), "revenue": money(total_rev), "profit": money(total_profit),
+    counted = [o for o in results if o.counted]
+    total_rev = sum((o.revenue for o in counted), Decimal("0"))
+    total_profit = sum((o.profit for o in counted), Decimal("0"))
+    return {"count": len(counted), "canceled": len(results) - len(counted),
+            "revenue": money(total_rev), "profit": money(total_profit),
             "orders": [order_row(o) for o in results]}
 
 

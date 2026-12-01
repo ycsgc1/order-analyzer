@@ -55,9 +55,11 @@ LISTING = {"listing_id": 555, "title": "Minifigure Wall Display", "state": "acti
 class FakeEtsy:
     """Callable transport. Records every request; `token_status` can make refreshes fail."""
 
-    def __init__(self):
+    def __init__(self, receipts=None, payment_404=()):
         self.calls = []
         self.token_status = 200
+        self.receipts = receipts or [RECEIPT]
+        self.payment_404 = set(payment_404)
 
     def __call__(self, method, url, headers, form):
         self.calls.append((method, url, headers, form))
@@ -74,9 +76,12 @@ class FakeEtsy:
         if path == "/shops/42":
             return ok({"shop_id": 42, "shop_name": "3DMountables"})
         if path == "/shops/42/receipts":
-            return ok({"count": 1, "results": [RECEIPT]})
+            return ok({"count": len(self.receipts), "results": self.receipts})
         if path.endswith("/payments"):
-            return ok({"count": 1, "results": [PAYMENT]})
+            rid = int(path.split("/")[-2])
+            if rid in self.payment_404:
+                return 404, b'{"error": "Could not find a Shop Receipt"}', {}
+            return ok({"count": 1, "results": [PAYMENT]} if rid == PAYMENT["receipt_id"] else {"count": 0, "results": []})
         if path.endswith("/ledger-entries"):
             return ok({"count": len(LEDGER), "results": LEDGER})
         if path == "/shops/42/listings":
@@ -172,6 +177,23 @@ class SyncTests(TempData):
         self.assertTrue(run2.ok)
         self.assertEqual(Receipt.objects.count(), 1)
 
+    def test_canceled_and_missing_payments_dont_stop_the_sync(self):
+        canceled = {**RECEIPT, "receipt_id": 3500000002, "status": "Canceled",
+                    "transactions": [{**RECEIPT["transactions"][0], "transaction_id": 9002}]}
+        no_payment = {**RECEIPT, "receipt_id": 3500000003,
+                      "transactions": [{**RECEIPT["transactions"][0], "transaction_id": 9003}]}
+        fake = FakeEtsy(receipts=[RECEIPT, canceled, no_payment], payment_404={3500000002, 3500000003})
+        run = sync.run(client(connected(), fake))
+        self.assertTrue(run.ok, run.message)
+        asked = [u for _m, u, _h, _f in fake.calls if u.endswith("/payments")]
+        self.assertFalse(any("3500000002" in u for u in asked))           # canceled: never asked
+        self.assertTrue(Receipt.objects.get(pk=3500000003).payment_missing)
+        self.assertEqual(LedgerEntry.objects.count(), 3)                     # the run carried on
+        fake.calls.clear()
+        fake.receipts = [RECEIPT]          # 3500000003 unchanged since: its missing payment isn't asked for again
+        sync.run(client(EtsyConnection.load(), fake))
+        self.assertFalse(any("3500000003/payments" in u for _m, u, _h, _f in fake.calls))
+
     def test_lapsed_sign_in_is_reported(self):
         conn = connected(expires_at=timezone.now() - timedelta(hours=1))
         fake = FakeEtsy()
@@ -236,6 +258,15 @@ class AnalysisTests(TempData):
         self.assertIsNone(res.items[0].unit_cost)
         self.assertIn("no recipe", res.flags)
         self.assertIsNone({ln.label: ln.amount for ln in res.breakdown.lines}["Cost: Minifig · 9 figs"])
+
+    def test_canceled_order_is_shown_but_not_counted(self):
+        Receipt.objects.filter(pk=RECEIPT["receipt_id"]).update(status="Canceled")
+        res = analysis.Analyzer().order(Receipt.objects.get())
+        self.assertFalse(res.counted)
+        self.assertEqual((res.profit, res.flags), (D("0"), ["canceled"]))
+        page = self.client.get(reverse("orders"))
+        self.assertEqual(page.context["totals"]["count"], 0)
+        self.assertEqual(page.context["totals"]["canceled"], 1)
 
     def test_unlinked_item_is_flagged(self):
         self.product.listing_id = None

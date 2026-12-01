@@ -4,9 +4,11 @@
 #
 # No secrets here: the Etsy keys are typed into the app's Etsy page and kept in /data.
 # Hardening matches the catalog apps: uid 568, no capabilities, read-only root filesystem.
+# The image tag is pinned. To update, change BOTH tags to the new release and Save: TrueNAS pulls
+# it and restarts. (Its "update available" check doesn't notice a new image behind the same tag.)
 services:
   web:
-    image: ghcr.io/ycsgc1/order-analyzer:latest
+    image: ghcr.io/ycsgc1/order-analyzer:0.3.1
     command: ["web"]
     user: "568:568"
     environment:
@@ -28,7 +30,7 @@ services:
     restart: unless-stopped
 
   sync:
-    image: ghcr.io/ycsgc1/order-analyzer:latest
+    image: ghcr.io/ycsgc1/order-analyzer:0.3.1
     command: ["sync"]
     user: "568:568"
     environment:

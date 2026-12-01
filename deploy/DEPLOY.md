@@ -89,11 +89,16 @@ Tokens refresh on their own. If the app sits unused for 90 days, click Connect a
 
 ## Updating
 
-Tag a release (`git tag v0.2.1 && git push --tags`). GitHub Actions tests it and publishes
-`ghcr.io/ycsgc1/order-analyzer:latest`. Then update the app in TrueNAS so it pulls the new image.
-Migrations run when the web container starts.
+1. Tag a release (`git tag -a v0.3.2 -m … && git push origin v0.3.2`). GitHub Actions tests it,
+   builds the image, starts it and checks it, and only then publishes `:0.3.2` (and `:latest`).
+2. In TrueNAS, open **order-analyzer → Edit**. In the YAML, change the image tag on **both**
+   services (`web` and `sync`) to the new version, then **Save**. TrueNAS pulls it and restarts.
+   Migrations run when the web container starts.
+
+The tag is pinned on purpose. With `:latest`, TrueNAS keeps saying "Up to date" because it doesn't
+re-check a tag it already has.
 
 ## Rolling back
 
-In the YAML, set the image to the previous version tag (e.g. `:0.2.0`) and redeploy. To undo data
+Edit the app and set both image tags back to the previous version (e.g. `:0.3.0`), then Save. To undo data
 changes, use Backup → Import with a nightly or safety zip from `backups/`.

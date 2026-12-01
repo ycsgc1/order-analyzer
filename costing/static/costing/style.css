@@ -228,3 +228,5 @@ details.inline { display: inline-block; margin-left: .4rem; }
 pre.copy { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: .6rem .8rem;
   white-space: pre-wrap; word-break: break-all; user-select: all; font-size: .9rem; }
 .changes code.json { display: block; max-width: 28rem; white-space: pre-wrap; word-break: break-word; font-size: .78rem; }
+.data tr.uncounted td { color: var(--muted); }
+.data tr.uncounted td.strong { font-weight: 400; }

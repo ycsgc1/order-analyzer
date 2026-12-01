@@ -158,11 +158,34 @@ def run(client: Client | None = None, trigger="schedule") -> SyncRun:
         result.receipts = len(changed)
 
         # 2. Payments (processing fees, refunds) for those orders, plus any paid order still missing one
-        missing = Receipt.objects.filter(is_paid=True, payments__isnull=True).values_list("receipt_id", flat=True)
+        #    Canceled orders have no payment (Etsy answers 404), so they're skipped; a 404 on any other
+        #    order is remembered so it isn't asked again; other errors are noted and the run goes on.
+        missing = (Receipt.objects.filter(is_paid=True, payments__isnull=True, payment_missing=False)
+                   .values_list("receipt_id", flat=True))
+        canceled = {r.pk for r in Receipt.objects.filter(pk__in=changed) if r.canceled}
+        failed, streak = [], 0
         for rid in dict.fromkeys(changed + list(missing[:300])):
-            for p in client.get(f"shops/{{shop_id}}/receipts/{rid}/payments").get("results", []):
+            if rid in canceled:
+                continue
+            try:
+                found = client.get(f"shops/{{shop_id}}/receipts/{rid}/payments").get("results", [])
+            except EtsyError as e:
+                if e.status == 404:
+                    Receipt.objects.filter(pk=rid).update(payment_missing=True)
+                    continue
+                failed.append((rid, str(e)))
+                streak += 1
+                if streak >= 10:
+                    raise EtsyError(f"Payments: 10 lookups in a row failed; stopping. Last: {e}")
+                continue
+            streak = 0
+            if not found:
+                Receipt.objects.filter(pk=rid).update(payment_missing=True)
+            for p in found:
                 if save_payment(p):
                     result.payments += 1
+        if failed:
+            notes.append(f"Payments not pulled for {len(failed)} order(s), e.g. {failed[0][0]}: {failed[0][1]}")
 
         # 3. Ledger: Etsy's fees (transaction, listing, Offsite Ads…). Kept separate so a scope or
         #    permission problem here doesn't stop orders from coming in.

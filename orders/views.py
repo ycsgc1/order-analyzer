@@ -44,11 +44,12 @@ def orders(request):
     else:
         qs = qs[:200]
     results = analysis.Analyzer().orders(qs)
+    counted = [r for r in results if r.counted]
     totals = {
-        "count": len(results),
-        "revenue": sum((r.revenue for r in results), analysis.ZERO),
-        "profit": sum((r.profit for r in results), analysis.ZERO),
-        "fees": sum((r.fees for r in results), analysis.ZERO),
+        "count": len(counted), "canceled": len(results) - len(counted),
+        "revenue": sum((r.revenue for r in counted), analysis.ZERO),
+        "profit": sum((r.profit for r in counted), analysis.ZERO),
+        "fees": sum((r.fees for r in counted), analysis.ZERO),
     }
     totals["margin"] = totals["profit"] / totals["revenue"] if totals["revenue"] else None
     months = sorted({r.created.astimezone(timezone.get_current_timezone()).strftime("%Y-%m")

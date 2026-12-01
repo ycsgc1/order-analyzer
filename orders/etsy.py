@@ -28,7 +28,9 @@ SPACING = 0.12        # seconds between calls; Etsy allows about 10 per second
 
 
 class EtsyError(Exception):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 def urllib_transport(method, url, headers, form):
@@ -157,7 +159,7 @@ class Client:
         self.sleep(SPACING)
         status, body = self.request("GET", url, headers)
         if status != 200:
-            raise EtsyError(f"GET {path} failed. {explain(status, body)}")
+            raise EtsyError(f"GET {path} failed. {explain(status, body)}", status=status)
         return body
 
     def get_all(self, path: str, params: dict | None = None) -> list[dict]:

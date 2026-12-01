@@ -20,6 +20,11 @@
   - keys managed on the Claude page
   - a Claude Code `.mcp.json` with a headers helper
 
+- **v0.3.1 (2026-11-30), sync fixes from the first real sync:**
+  - one missing payment (a canceled order) no longer stops the whole sync
+  - canceled orders are shown but left out of totals
+  - the TrueNAS YAML pins the image version
+
 ## Next
 
 - [ ] **Check the fee matching against real data.** After the first sync, look at the Etsy page's

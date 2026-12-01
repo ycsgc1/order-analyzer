@@ -26,7 +26,7 @@
 {% endif %}
 
 <div class="stats">
-  <div><span>Orders</span><strong>{{ totals.count }}</strong></div>
+  <div><span>Orders</span><strong>{{ totals.count }}</strong>{% if totals.canceled %} <span class="muted">+ {{ totals.canceled }} canceled</span>{% endif %}</div>
   <div><span>Revenue</span><strong>{{ totals.revenue|money }}</strong></div>
   <div><span>Etsy fees</span><strong>{{ totals.fees|money }}</strong></div>
   <div><span>Profit</span><strong class="{% if totals.profit < 0 %}neg{% endif %}">{{ totals.profit|money }}</strong></div>
@@ -49,7 +49,7 @@
   </thead>
   <tbody>
   {% for r in results %}
-    <tr>
+    <tr class="{% if not r.counted %}uncounted{% endif %}">
       <td data-v="{{ r.receipt.created|date:'U' }}"><a href="{% url 'order' r.receipt.pk %}">{{ r.receipt.created|date:"M j, Y" }}</a></td>
       <td data-v="{{ r.receipt.buyer_name }}">{{ r.receipt.buyer_name }}{% if r.receipt.state %} <span class="muted">{{ r.receipt.state }}</span>{% endif %}</td>
       <td data-v="{{ r.items|length }}">{% for ir in r.items %}{% if ir.item.quantity > 1 %}{{ ir.item.quantity }}× {% endif %}{% if ir.variant %}{{ ir.variant.product.name }}{% if ir.variant.name != "Standard" %} · {{ ir.variant.name }}{% endif %}{% else %}<span class="muted">{{ ir.item.title|truncatechars:40 }}</span>{% endif %}{% if not forloop.last %}<br>{% endif %}{% endfor %}</td>
@@ -57,7 +57,7 @@
       <td class="n" data-v="{{ r.fees|sortkey }}">{{ r.fees|money }}</td>
       <td class="n strong {% if r.profit < 0 %}neg{% endif %}" data-v="{{ r.profit|sortkey }}">{{ r.profit|money }}</td>
       <td class="n" data-v="{{ r.margin|sortkey }}">{{ r.margin|pct }}</td>
-      <td data-v="{{ r.flags|length }}">{% for f in r.flags %}<span class="badge warn">{{ f }}</span> {% empty %}<span class="ok">✓</span>{% endfor %}{% if r.receipt.status|lower == "canceled" or r.receipt.status|lower == "fully refunded" %} <span class="badge">{{ r.receipt.status }}</span>{% endif %}</td>
+      <td data-v="{{ r.flags|length }}">{% for f in r.flags %}<span class="badge warn">{{ f }}</span> {% empty %}<span class="ok">✓</span>{% endfor %}{% if r.receipt.status|lower == "fully refunded" %} <span class="badge">{{ r.receipt.status }}</span>{% endif %}</td>
     </tr>
   {% empty %}
     <tr><td colspan="8" class="empty-row">No orders yet.{% if conn.connected %} The sync pulls them every {{ conn.sync_every_minutes }} minutes.{% endif %}</td></tr>

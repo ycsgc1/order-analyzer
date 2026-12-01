@@ -5,6 +5,9 @@ from django.db import models
 from costing.models import Variant
 
 
+CANCELED = {"canceled", "cancelled"}
+
+
 def money(**kw):
     return models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, **kw)
 
@@ -90,10 +93,15 @@ class Receipt(models.Model):
     gift_wrap = money()
     grandtotal = money()
     refunded = money()
+    payment_missing = models.BooleanField(default=False)   # Etsy answered 404 for its payment
     raw = models.JSONField(default=dict)
 
     class Meta:
         ordering = ["-created"]
+
+    @property
+    def canceled(self) -> bool:
+        return (self.status or "").strip().lower() in CANCELED
 
     @property
     def etsy_url(self):
