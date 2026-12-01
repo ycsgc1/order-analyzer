@@ -106,6 +106,9 @@ class Package(models.Model):
     name = models.CharField(max_length=120)
     label_cost = money_field(null=True, blank=True, verbose_name="Typical label cost",
                              help_text="What a Pirate Ship label usually costs for this package.")
+    size = models.PositiveSmallIntegerField(null=True, blank=True,
+                                            help_text="1 = smallest. An order with several items ships in the "
+                                                      "largest of their packages; blank counts as smallest.")
     notes = models.TextField(blank=True)
 
     class Meta:

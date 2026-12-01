@@ -15,7 +15,7 @@ from costing.models import KitLine, Package, PackageLine, Product, Purchase, Rec
 
 from . import analysis, etsy, sync
 from .management.commands import etsy_sync as etsy_sync_cmd
-from .models import EtsyConnection, ItemLink, LedgerEntry, Payment, Receipt, ReceiptItem, SyncRun
+from .models import EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Payment, Receipt, ReceiptItem, SyncRun
 
 
 def m(cents, divisor=100):
@@ -49,7 +49,15 @@ LEDGER = [
      "created_timestamp": 1764000100},
 ]
 LISTING = {"listing_id": 555, "title": "Minifigure Wall Display", "state": "active",
-           "url": "https://www.etsy.com/listing/555", "price": m(1200)}
+           "url": "https://www.etsy.com/listing/555", "price": m(1200),
+           "images": [{"rank": 2, "url_570xN": "https://i.etsystatic.com/b_570.jpg",
+                       "url_170x135": "https://i.etsystatic.com/b_170.jpg"},
+                      {"rank": 1, "url_570xN": "https://i.etsystatic.com/a_570.jpg",
+                       "url_170x135": "https://i.etsystatic.com/a_170.jpg"}]}
+SOLD_OUT = {"listing_id": 556, "title": "Vinyl Record Mount", "state": "sold_out",
+            "url": "https://www.etsy.com/listing/556", "price": m(1500),
+            "images": [{"rank": 1, "url_570xN": "https://i.etsystatic.com/v_570.jpg",
+                        "url_170x135": "https://i.etsystatic.com/v_170.jpg"}]}
 
 
 class FakeEtsy:
@@ -60,6 +68,7 @@ class FakeEtsy:
         self.token_status = 200
         self.receipts = receipts or [RECEIPT]
         self.payment_404 = set(payment_404)
+        self.listing_fail = set()         # listing states that answer with an error
 
     def __call__(self, method, url, headers, form):
         self.calls.append((method, url, headers, form))
@@ -85,7 +94,11 @@ class FakeEtsy:
         if path.endswith("/ledger-entries"):
             return ok({"count": len(LEDGER), "results": LEDGER})
         if path == "/shops/42/listings":
-            return ok({"count": 1, "results": [LISTING]})
+            state = parse_qs(urlparse(url).query).get("state", ["active"])[0]
+            if state in self.listing_fail:
+                return 400, b'{"error": "state not allowed"}', {}
+            found = [li for li in (LISTING, SOLD_OUT) if li["state"] == state]
+            return ok({"count": len(found), "results": found})
         return 404, b'{"error": "not found"}', {}
 
 
@@ -176,6 +189,32 @@ class SyncTests(TempData):
         run2 = sync.run(client(EtsyConnection.load(), fake))
         self.assertTrue(run2.ok)
         self.assertEqual(Receipt.objects.count(), 1)
+
+    def test_listings_of_every_state_bring_their_main_photo(self):
+        fake = FakeEtsy()
+        run = sync.run(client(connected(), fake))
+        self.assertTrue(run.ok, run.message)
+        self.assertEqual(run.listings, 2)
+        active = Listing.objects.get(pk=555)
+        self.assertEqual(active.image_url, "https://i.etsystatic.com/a_570.jpg")       # rank 1 wins
+        self.assertEqual(active.thumb_url, "https://i.etsystatic.com/a_170.jpg")
+        self.assertEqual(Listing.objects.get(pk=556).state, "sold_out")
+        queries = [parse_qs(urlparse(u).query) for _m, u, _h, _f in fake.calls if u.split("?")[0].endswith("/listings")]
+        self.assertEqual({q["state"][0] for q in queries}, set(sync.LISTING_STATES))
+        self.assertTrue(all(q["includes"] == ["Images"] for q in queries))
+        # A reply without images keeps the photo; an empty image list clears it
+        sync.save_listing({k: v for k, v in LISTING.items() if k != "images"})
+        self.assertEqual(Listing.objects.get(pk=555).thumb_url, "https://i.etsystatic.com/a_170.jpg")
+        sync.save_listing({**LISTING, "images": []})
+        self.assertEqual(Listing.objects.get(pk=555).thumb_url, "")
+
+    def test_a_listing_state_that_fails_doesnt_stop_the_sync(self):
+        fake = FakeEtsy()
+        fake.listing_fail = {"expired"}
+        run = sync.run(client(connected(), fake))
+        self.assertTrue(run.ok)
+        self.assertIn("Expired listings not pulled", run.message)
+        self.assertEqual(Listing.objects.count(), 2)
 
     def test_canceled_and_missing_payments_dont_stop_the_sync(self):
         canceled = {**RECEIPT, "receipt_id": 3500000002, "status": "Canceled",
@@ -301,6 +340,42 @@ class AnalysisTests(TempData):
         self.assertEqual(page.context["totals"]["count"], 0)
         self.assertEqual(page.context["totals"]["canceled"], 1)
 
+    def two_item_order(self):
+        """The receipt plus a vinyl mount that ships in a box: size 2, but cheaper to ship than the mailer."""
+        box = Supply.objects.create(name="Box", category="packaging")
+        Purchase.objects.create(supply=box, quantity=D("10"), total_paid=D("10"))
+        self.box = Package.objects.create(name="Box", label_cost=D("3.00"), size=2)
+        PackageLine.objects.create(package=self.box, supply=box, quantity=D("1"))
+        vinyl = Product.objects.create(name="Vinyl", listing_id=556, package=self.box)
+        Variant.objects.create(product=vinyl, name="Standard", price=D("15"))
+        r = dict(RECEIPT, transactions=RECEIPT["transactions"] + [{
+            "transaction_id": 9002, "listing_id": 556, "title": "Vinyl Record Mount", "quantity": 1,
+            "price": m(1500), "shipping_cost": m(0), "sku": "", "variations": []}])
+        return sync.save_receipt(r)
+
+    def test_multi_item_order_ships_in_the_largest_package(self):
+        rc = self.two_item_order()                       # before the Analyzer, which loads products once
+        res = analysis.Analyzer().order(rc)
+        lines = {ln.label: (ln.amount, ln.detail) for ln in res.breakdown.lines}
+        self.assertEqual([ir.how for ir in res.items], ["auto", "auto"])
+        self.assertEqual(lines["Packaging"][0], D("-1.00"))                    # the box, though the mailer costs more
+        self.assertIn("largest", lines["Packaging"][1])
+        self.assertEqual(lines["Shipping label"][0], D("-3.00"))
+        self.assertEqual((res.package, res.package_how), (self.box, "auto"))
+        Package.objects.filter(pk=self.box.pk).update(size=None)               # no sizes: the dearest wins, as before
+        res = analysis.Analyzer().order(Receipt.objects.get())
+        self.assertEqual(res.package.name, "Mailer")
+
+    def test_owner_can_pick_an_orders_package(self):
+        rc = self.two_item_order()
+        mailer = Package.objects.get(name="Mailer")
+        OrderPackage.objects.create(receipt_id=rc.pk, package=mailer)
+        res = analysis.Analyzer().order(Receipt.objects.get())
+        lines = {ln.label: (ln.amount, ln.detail) for ln in res.breakdown.lines}
+        self.assertEqual(lines["Packaging"], (D("-0.30"), "Mailer (chosen for this order)"))
+        self.assertEqual(lines["Shipping label"][0], D("-4.00"))
+        self.assertEqual((res.package_how, res.auto_package), ("chosen", self.box))
+
     def test_unlinked_item_is_flagged(self):
         self.product.listing_id = None
         self.product.save()
@@ -340,6 +415,46 @@ class ViewTests(AnalysisTests):
         blob = json.dumps(portability.snapshot())
         self.assertNotIn("secret456", blob)
         self.assertNotIn("refresh-1", blob)
+
+
+class PhotoAndPackageViewTests(AnalysisTests):
+    def test_listing_photos_show_on_products_orders_and_unlinked(self):
+        sync.save_listing(LISTING)
+        thumb, full = "https://i.etsystatic.com/a_170.jpg", "https://i.etsystatic.com/a_570.jpg"
+        r = Receipt.objects.get()
+        self.assertContains(self.client.get(reverse("products")), thumb)
+        self.assertContains(self.client.get(reverse("product", args=[self.product.pk])), full)
+        self.assertContains(self.client.get(reverse("orders")), thumb)
+        self.assertContains(self.client.get(reverse("order", args=[r.pk])), thumb)
+        self.product.listing_id = None                                         # now unlinked: shows on the Etsy page
+        self.product.save()
+        self.assertContains(self.client.get(reverse("etsy")), thumb)
+
+    def test_pick_a_package_on_the_order_page_and_go_back_to_automatic(self):
+        r = Receipt.objects.get()
+        other = Package.objects.create(name="Padded box", size=3)
+        self.client.post(reverse("order_package", args=[r.pk]), {"package": str(other.pk)})
+        self.assertEqual(OrderPackage.objects.get(receipt_id=r.pk).package, other)
+        page = self.client.get(reverse("order", args=[r.pk]))
+        self.assertContains(page, "You picked this package")
+        self.assertContains(page, "Automatic (Mailer)")
+        self.client.post(reverse("order_package", args=[r.pk]), {"package": ""})
+        self.assertFalse(OrderPackage.objects.exists())
+        resp = self.client.post(reverse("order_package", args=[r.pk]), {"package": "99999"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertFalse(OrderPackage.objects.exists())
+
+    def test_order_package_and_size_survive_export_and_import(self):
+        import io
+        from costing import portability
+        mailer = Package.objects.get(name="Mailer")
+        Package.objects.filter(pk=mailer.pk).update(size=3)
+        OrderPackage.objects.create(receipt_id=Receipt.objects.get().pk, package=mailer, note="two in one mailer")
+        blob = portability.build_zip()
+        OrderPackage.objects.all().delete()
+        portability.import_zip(io.BytesIO(blob))
+        choice = OrderPackage.objects.get()
+        self.assertEqual((choice.package.name, choice.package.size, choice.note), ("Mailer", 3, "two in one mailer"))
 
 
 class LoopTests(TempData):

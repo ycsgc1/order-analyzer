@@ -1,7 +1,10 @@
-{# Photo spot with upload / replace / remove. Needs: obj, kind ("product" or "supply") #}
+{# Photo spot with upload / replace / remove. Needs: obj, kind ("product" or "supply"); optional fallback (an Etsy listing photo URL) #}
 <div class="photo-spot">
   {% if obj.photo %}
     <a href="{{ obj.photo.url }}" target="_blank" rel="noopener"><img src="{{ obj.photo.url }}" alt="Photo of {{ obj.name }}"></a>
+  {% elif fallback %}
+    <a href="{{ fallback }}" target="_blank" rel="noopener noreferrer"><img src="{{ fallback }}" alt="Etsy listing photo of {{ obj.name }}" referrerpolicy="no-referrer"></a>
+    <p class="photo-note muted">From the Etsy listing. Add your own to replace it here.</p>
   {% else %}
     <div class="photo-empty">No photo yet</div>
   {% endif %}

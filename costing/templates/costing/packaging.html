@@ -3,7 +3,7 @@
 {% block title %}Packaging{% endblock %}
 {% block content %}
 <h1>Packaging</h1>
-<p class="lede">The order kit goes in every order once. A package is how a one-item order ships: the mailer or box, packing material, and a typical label cost.</p>
+<p class="lede">The order kit goes in every order once. A package is how an order ships: the mailer or box, packing material, and a typical label cost. Give packages a size (1 = smallest): an order with several items is costed in the largest of their packages, and you can pick a different one on any order's page.</p>
 
 <section class="panel" id="kit">
   <h2>Order kit <span class="card-total">{{ ctx.kit.total|money }} per order</span></h2>
@@ -21,11 +21,12 @@
   {% if packages %}
   <div class="table-wrap">
   <table class="data">
-    <thead><tr><th>Package</th><th>Contents</th><th class="n">Packaging</th><th class="n">Label</th><th class="n">Total</th><th class="n">Used by</th></tr></thead>
+    <thead><tr><th>Package</th><th class="n">Size</th><th>Contents</th><th class="n">Packaging</th><th class="n">Label</th><th class="n">Total</th><th class="n">Used by</th></tr></thead>
     <tbody>
     {% for p in packages %}
       <tr>
         <td><a href="{% url 'package' p.pk %}">{{ p.name }}</a></td>
+        <td class="n">{{ p.size|default:"—" }}</td>
         <td>{% for ln in p.breakdown.lines %}{{ ln.label }}{% if not forloop.last %}, {% endif %}{% empty %}<span class="muted">nothing yet</span>{% endfor %}</td>
         <td class="n">{{ p.breakdown.total|money }}{% if p.breakdown.warnings %} <span class="badge warn">price missing</span>{% endif %}</td>
         <td class="n">{% if p.label_cost is None %}<span class="badge warn">not set</span>{% else %}{{ p.label_cost|money }}{% endif %}</td>

@@ -32,7 +32,9 @@
     <h2>Items</h2>
     <p class="card-sub">Each line is matched to a costed product variant. A link applies to every order from that listing.</p>
     {% for ir in r.items %}
-    <div class="item-block">
+    <div class="item-block with-photo">
+      {% listing_image ir.item.listing_id as etsy_img %}{% if etsy_img %}<img class="thumb" src="{{ etsy_img }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="thumb empty"></span>{% endif %}
+      <div>
       <p class="line-label"><strong>{% if ir.item.quantity > 1 %}{{ ir.item.quantity }} × {% endif %}{{ ir.item.title }}</strong></p>
       <p class="line-detail">{{ ir.item.price|money }} each{% if ir.item.variation_text %} · {{ ir.item.variation_text }}{% endif %} · listing {{ ir.item.listing_id }}</p>
       {% if ir.variant %}
@@ -46,8 +48,27 @@
         {% include "orders/_link_form.html" with listing_id=ir.item.listing_id pairs=ir.item.pairs %}
       </details>
       {% endif %}
+      </div>
     </div>
     {% endfor %}
+  </article>
+
+  <article class="card" id="package">
+    <h2>Package</h2>
+    <p class="card-sub">
+      {% if r.package_how == "chosen" %}You picked this package for this order.
+      {% elif r.package_how == "auto" %}Automatic: the largest package among this order's items (by size, then cost).
+      {% else %}None of these items has a package yet. Set one on the product, or pick one here.{% endif %}
+    </p>
+    {% if r.package %}<p><strong>{{ r.package.name }}</strong>{% if r.package.size %} <span class="badge">size {{ r.package.size }}</span>{% endif %}</p>{% endif %}
+    <form method="post" action="{% url 'order_package' receipt.pk %}" class="inline-form">
+      {% csrf_token %}
+      <select name="package" aria-label="Package for this order">
+        <option value="">Automatic{% if r.auto_package %} ({{ r.auto_package.name }}){% endif %}</option>
+        {% for p in packages %}<option value="{{ p.pk }}" {% if r.package_how == "chosen" and r.package.pk == p.pk %}selected{% endif %}>{{ p.name }}{% if p.size %} · size {{ p.size }}{% endif %}</option>{% endfor %}
+      </select>
+      <button class="btn small">Save</button>
+    </form>
   </article>
 
   <article class="card">

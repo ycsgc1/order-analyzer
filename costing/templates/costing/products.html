@@ -44,7 +44,7 @@
   <tbody>
   {% for r in results %}
     <tr>
-      <td class="photo-col">{% if r.product.photo %}<img class="thumb" src="{{ r.product.photo.url }}" alt="" loading="lazy">{% else %}<span class="thumb empty"></span>{% endif %}</td>
+      <td class="photo-col">{% if r.product.photo %}<img class="thumb" src="{{ r.product.photo.url }}" alt="" loading="lazy">{% else %}{% listing_image r.product.listing_id as etsy_img %}{% if etsy_img %}<img class="thumb" src="{{ etsy_img }}" alt="" loading="lazy" referrerpolicy="no-referrer" title="Photo from the Etsy listing">{% else %}<span class="thumb empty"></span>{% endif %}{% endif %}</td>
       <td data-v="{{ r.product.name }}"><a href="{% url 'product' r.product.pk %}?v={{ r.variant.pk }}">{{ r.product.name }}</a>{% if not r.product.active %} <span class="badge">hidden</span>{% endif %}</td>
       <td data-v="{{ r.variant.name }}">{{ r.variant.name }}</td>
       <td class="n" data-v="{{ r.price|sortkey }}">{{ r.price|money }}</td>

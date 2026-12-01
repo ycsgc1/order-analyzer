@@ -3,7 +3,8 @@
 Read tools reuse the app's own calculations, so Claude sees the same numbers as the pages.
 Edit tools (write=True) go through the same model checks as the forms, run in a transaction, and
 log a Change with the values before and after. By the owner's choice (2026-11-30) there are no
-deletes, and nothing touches fee settings, the sale %, packaging/kit or the Etsy connection.
+deletes, and nothing touches fee settings, the sale % or the Etsy connection. Packages, the order
+kit, per-order packages and photos became editable in v0.4.0 (owner: "build what you need").
 """
 from __future__ import annotations
 
@@ -17,10 +18,12 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count, Max, Sum
 
-from costing import calc, engine
-from costing.models import KitLine, Package, Product, Purchase, RecipeCell, RecipeRow, ShopSettings, Supply, Variant
+from costing import calc, engine, photos
+from costing.models import (KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow, ShopSettings,
+                            Supply, Variant)
 from orders import analysis, ledger
-from orders.models import EtsyConnection, ItemLink, LedgerEntry, Listing, Receipt, ReceiptItem, SyncRun
+from orders.models import (EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Receipt, ReceiptItem,
+                           SyncRun)
 
 from .models import Change
 
@@ -129,7 +132,9 @@ def order_row(o: analysis.OrderResult):
                                             "variations": ir.item.variation_text,
                                             "costed_as": str(ir.variant) if ir.variant else None} for ir in o.items],
             "revenue": money(o.revenue), "etsy_fees": money(o.fees), "profit": money(o.profit),
-            "margin": None if o.margin is None else f"{o.margin * 100:.1f}%", "notes": o.flags}
+            "margin": None if o.margin is None else f"{o.margin * 100:.1f}%",
+            "package": o.package.name if o.package else None,
+            "package_how": o.package_how or None, "notes": o.flags}
 
 
 def unlinked():
@@ -163,7 +168,7 @@ def overview(args, key):
         "missing_counts": dict(Counter(f for r in results for f in r.flags)),
         "supplies_without_purchase": [s.name for sid, s in ctx.supplies.items() if ctx.supply_cost[sid] is None],
         "order_kit_cost": money(ctx.kit.total),
-        "packages": [{"package_id": p.pk, "name": p.name, "packaging_cost": money(p.breakdown.total),
+        "packages": [{"package_id": p.pk, "name": p.name, "size": p.size, "packaging_cost": money(p.breakdown.total),
                       "label_cost": money(p.label_cost)} for p in ctx.packages.values()],
         "etsy": {"connected": conn.connected, "shop": conn.shop_name, "orders_pulled": Receipt.objects.count(),
                  "last_sync": None if not last else {"started": last.started.isoformat(), "ok": last.ok,
@@ -240,14 +245,20 @@ def get_supply(args, key):
 
 
 @tool("get_packaging", "The order kit (once per order) and every package (mailer/box + packing material + typical "
-      "label cost), with costs. Read-only: the owner edits packaging in the app.")
+      "label cost, and its size rank: an order with several items ships in the largest), with costs and what "
+      "uses each package. Edit with add_package, update_package and set_order_kit.")
 def get_packaging(args, key):
     ctx = engine.Context()
     return {"order_kit": {"cost": money(ctx.kit.total), "lines": lines(ctx.kit)["lines"],
                           "items": [{"supply_id": k.supply_id, "supply": k.supply.name, "quantity": str(k.quantity)}
                                     for k in KitLine.objects.select_related("supply")]},
-            "packages": [{"package_id": p.pk, "name": p.name, "label_cost": money(p.label_cost),
-                          "packaging_cost": money(p.breakdown.total), "lines": lines(p.breakdown)["lines"]}
+            "packages": [{"package_id": p.pk, "name": p.name, "size": p.size, "label_cost": money(p.label_cost),
+                          "packaging_cost": money(p.breakdown.total), "lines": lines(p.breakdown)["lines"],
+                          "contents": [{"supply_id": ln.supply_id, "quantity": str(ln.quantity)} for ln in p.lines.all()],
+                          "notes": p.notes,
+                          "used_by_products": list(Product.objects.filter(package=p).values_list("name", flat=True)),
+                          "used_by_variants": [str(v) for v in Variant.objects.filter(package=p).select_related("product")],
+                          "chosen_for_orders": list(OrderPackage.objects.filter(package=p).values_list("receipt_id", flat=True))}
                          for p in ctx.packages.values()]}
 
 
@@ -549,6 +560,154 @@ def request_sync(args, key):
     EtsyConnection.objects.filter(pk=conn.pk).update(sync_requested=True)
     log(key, "request_sync", "etsy", "Requested an Etsy sync")
     return {"requested": True}
+
+
+CONTENTS = {"type": "array", "description": "Supplies and how many of each, in the supply's unit",
+            "items": {"type": "object", "properties": {"supply_id": INT, "quantity": NUM},
+                      "required": ["supply_id", "quantity"], "additionalProperties": False}}
+SIZE = {"type": ["integer", "null"], "description": "1 = smallest; an order with several items ships in the largest"}
+
+
+def parse_contents(items, what) -> list[tuple[Supply, Decimal]]:
+    if not isinstance(items, list):
+        raise ToolError(f"{what} must be a list of {{supply_id, quantity}}")
+    out, seen = [], set()
+    for it in items:
+        if not isinstance(it, dict) or "supply_id" not in it:
+            raise ToolError(f"Each line of {what} needs a supply_id and a quantity")
+        s = get(Supply, it["supply_id"], "supply")
+        if s.pk in seen:
+            raise ToolError(f"{s.name} is listed twice in {what}")
+        seen.add(s.pk)
+        q = dec(it.get("quantity"), f"quantity of {s.name}", positive=True)
+        if q is None:
+            raise ToolError(f"{s.name} needs a quantity")
+        out.append((s, q))
+    return out
+
+
+def contents_state(qs):
+    return [{"supply_id": ln.supply_id, "supply": ln.supply.name, "quantity": str(ln.quantity)}
+            for ln in qs.select_related("supply")]
+
+
+def size_value(v):
+    if v is None:
+        return None
+    if not isinstance(v, int) or isinstance(v, bool) or v < 1 or v > 100:
+        raise ToolError("size must be a whole number from 1 (smallest) to 100, or null")
+    return v
+
+
+PACKAGE_FIELDS = ["name", "size", "label_cost", "notes"]
+
+
+def package_state(pkg):
+    return {**snap(pkg, PACKAGE_FIELDS), "contents": contents_state(pkg.lines.all())}
+
+
+@tool("add_package", "Add a package: how an order ships. `contents` is the mailer or box and any packing "
+      "material (supplies, usually 1 each); `label_cost` is what a Pirate Ship label usually costs for it; `size` "
+      "ranks it (1 = smallest). Then put it on products with update_product (package_id).",
+      {"name": STR, "size": SIZE, "label_cost": NUM, "notes": STR, "contents": CONTENTS}, ["name"], write=True)
+def add_package(args, key):
+    name = args["name"].strip()
+    if Package.objects.filter(name__iexact=name).exists():
+        raise ToolError(f"A package called {name!r} already exists; use update_package")
+    pkg = Package(name=name, size=size_value(args.get("size")), label_cost=dec(args.get("label_cost"), "label_cost"),
+                  notes=args.get("notes") or "")
+    save_checked(pkg)
+    for s, q in parse_contents(args.get("contents") or [], "contents"):
+        PackageLine.objects.create(package=pkg, supply=s, quantity=q)
+    after = package_state(pkg)
+    log(key, "add_package", f"package:{pkg.pk}", f"Added package {pkg.name}", None, after)
+    return {"package_id": pkg.pk, **after, "cost_now": money(engine.Context().packages[pkg.pk].breakdown.total)}
+
+
+@tool("update_package", "Change a package's name, size, typical label cost or notes. `contents`, when given, "
+      "replaces everything in the package. Pass null to clear size or label_cost.",
+      {"package_id": INT, "name": STR, "size": SIZE, "label_cost": NUM, "notes": STR, "contents": CONTENTS},
+      ["package_id"], write=True)
+def update_package(args, key):
+    pkg = get(Package, args["package_id"], "package")
+    fields = [f for f in PACKAGE_FIELDS if f in args]
+    if not fields and "contents" not in args:
+        raise ToolError("Nothing to change")
+    before = package_state(pkg)
+    for f in fields:
+        v = args[f]
+        if f == "size":
+            v = size_value(v)
+        elif f == "label_cost":
+            v = dec(v, "label_cost")
+        else:
+            v = (v or "").strip()
+        setattr(pkg, f, v)
+    save_checked(pkg)
+    if "contents" in args:
+        new = parse_contents(args["contents"], "contents")
+        pkg.lines.all().delete()
+        for s, q in new:
+            PackageLine.objects.create(package=pkg, supply=s, quantity=q)
+    after = package_state(pkg)
+    log(key, "update_package", f"package:{pkg.pk}", f"Updated package {pkg.name}", before, after)
+    return {"package_id": pkg.pk, **after, "cost_now": money(engine.Context().packages[pkg.pk].breakdown.total)}
+
+
+@tool("set_order_kit", "Set the order kit: what goes in every order once, however many items (e.g. bubble level, "
+      "insert card). `contents` replaces the whole kit. Per-item things (strips, pads) belong in recipes.",
+      {"contents": CONTENTS}, ["contents"], write=True)
+def set_order_kit(args, key):
+    new = parse_contents(args["contents"], "contents")
+    before = contents_state(KitLine.objects.all())
+    KitLine.objects.all().delete()
+    for s, q in new:
+        KitLine.objects.create(supply=s, quantity=q)
+    after = contents_state(KitLine.objects.all())
+    log(key, "set_order_kit", "order_kit", "Set the order kit", before, after)
+    return {"order_kit": after, "cost_per_order_now": money(engine.Context().kit.total)}
+
+
+@tool("set_order_package", "Pick the package one order actually shipped in, overriding the automatic choice (the "
+      "largest of its items' packages). Pass package_id null to go back to automatic.",
+      {"receipt_id": INT, "package_id": {"type": ["integer", "null"]}, "note": STR}, ["receipt_id"], write=True)
+def set_order_package(args, key):
+    rc = get(Receipt, args["receipt_id"], "order")
+    old = OrderPackage.objects.filter(receipt_id=rc.pk).select_related("package").first()
+    before = {"package": old.package.name, "note": old.note} if old else None
+    if args.get("package_id") is None:
+        OrderPackage.objects.filter(receipt_id=rc.pk).delete()
+        after = None
+        summary = f"Order {rc.pk}: package back to automatic"
+    else:
+        pkg = get(Package, args["package_id"], "package")
+        OrderPackage.objects.update_or_create(receipt_id=rc.pk, defaults={"package": pkg,
+                                                                          "note": (args.get("note") or "")[:200]})
+        after = {"package": pkg.name, "note": (args.get("note") or "")[:200]}
+        summary = f"Order {rc.pk} ships in {pkg.name}"
+    log(key, "set_order_package", f"order:{rc.pk}", summary, before, after)
+    o = analysis.Analyzer().order(analysis.receipts_qs().get(pk=rc.pk))
+    return {"receipt_id": rc.pk, "package": o.package.name if o.package else None, "package_how": o.package_how,
+            "profit_now": money(o.profit)}
+
+
+@tool("set_photo", "Set a product's or supply's photo from a public https image link (e.g. the maker's product "
+      "photo). The app downloads it, shrinks it to 1600 px and strips camera data. Products without their own "
+      "photo already show their Etsy listing's main photo, so this is mostly for supplies.",
+      {"kind": {"type": "string", "enum": ["product", "supply"]}, "id": INT, "image_url": STR},
+      ["kind", "id", "image_url"], write=True)
+def set_photo(args, key):
+    model = Product if args["kind"] == "product" else Supply
+    obj = get(model, args["id"], args["kind"])
+    url = args["image_url"].strip()
+    before = {"photo": obj.photo.name or None}
+    try:
+        photos.set_photo(obj, photos.fetch(url))
+    except photos.PhotoError as e:
+        raise ToolError(str(e))
+    after = {"photo": obj.photo.name, "source": url[:300]}
+    log(key, "set_photo", f"{args['kind']}:{obj.pk}", f"Set the photo of {obj.name}", before, after)
+    return {"kind": args["kind"], "id": obj.pk, "name": obj.name, "photo": obj.photo.name}
 
 
 # ---------------------------------------------------------------- dispatch

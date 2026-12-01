@@ -1,8 +1,9 @@
 """Etsy orders, as pulled by the sync. Everything here can be pulled again from Etsy, except
-EtsyConnection (sign-in tokens) and ItemLink (the owner's item → variant choices)."""
+EtsyConnection (sign-in tokens), ItemLink (the owner's item → variant choices) and OrderPackage
+(the owner's package choice for one order)."""
 from django.db import models
 
-from costing.models import Variant
+from costing.models import Package, Variant
 
 
 CANCELED = {"canceled", "cancelled"}
@@ -67,6 +68,8 @@ class Listing(models.Model):
     url = models.URLField(max_length=500, blank=True)
     price = money()
     updated = models.DateTimeField(null=True, blank=True)
+    image_url = models.URLField(max_length=500, blank=True, help_text="The listing's main photo (570 px wide).")
+    thumb_url = models.URLField(max_length=500, blank=True, help_text="The same photo, small.")
 
     class Meta:
         ordering = ["title"]
@@ -173,3 +176,13 @@ class ItemLink(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["listing_id", "match"], name="one_link_per_match")]
+
+
+class OrderPackage(models.Model):
+    """The owner's choice of package for one order, overriding the automatic pick (the largest of
+    its items' packages). Keyed by Etsy's receipt id, like ItemLink by listing id, so a backup
+    imports cleanly before the sync has pulled the order."""
+    receipt_id = models.BigIntegerField(unique=True)
+    package = models.ForeignKey(Package, related_name="order_choices", on_delete=models.CASCADE)
+    note = models.CharField(max_length=200, blank=True)
+    updated = models.DateTimeField(auto_now=True)

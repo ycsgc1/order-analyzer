@@ -1,14 +1,21 @@
 """The MCP endpoint: auth, protocol basics, read tools, edit tools and the change log."""
+import io
 import json
 import shutil
 import tempfile
 from decimal import Decimal as D
+from unittest import mock
 
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from costing.models import Package, Product, Purchase, RecipeCell, RecipeRow, Supply, Variant
-from orders.models import ItemLink
+from PIL import Image
+
+from costing import photos
+from costing.models import KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow, Supply, Variant
+from orders import sync
+from orders.models import ItemLink, OrderPackage
+from orders.tests import RECEIPT
 
 from .models import AccessKey, Change
 
@@ -125,6 +132,70 @@ class MCPTests(TestCase):
         data, err = self.call("link_listing", listing_id=555, variant_id=self.v9.pk, match="Size: 9 figs")
         self.assertFalse(err, data)
         self.assertEqual(ItemLink.objects.get().variant, self.v9)
+
+    def test_packages_kit_and_an_orders_package(self):
+        mailer = Supply.objects.create(name="Mailer", category="packaging")
+        Purchase.objects.create(supply=mailer, quantity=D("100"), total_paid=D("31"))
+        level = Supply.objects.create(name="Level", category="kit")
+        Purchase.objects.create(supply=level, quantity=D("500"), total_paid=D("41.50"))
+        data, err = self.call("add_package", name="Bubble mailer 8.5x12", size=1, label_cost="4.10",
+                              contents=[{"supply_id": mailer.pk, "quantity": 1}])
+        self.assertFalse(err, data)
+        self.assertEqual((data["size"], data["cost_now"]), (1, "0.31"))
+        pkg_id = data["package_id"]
+        _, err = self.call("add_package", name="bubble MAILER 8.5x12")
+        self.assertTrue(err)                                        # duplicate name refused
+        _, err = self.call("add_package", name="Box", contents=[{"supply_id": mailer.pk}])
+        self.assertTrue(err)                                        # a line needs a quantity
+        self.assertFalse(Package.objects.filter(name="Box").exists())   # and nothing was half-saved
+        _, err = self.call("update_package", package_id=pkg_id, size=0)
+        self.assertTrue(err)
+        data, err = self.call("update_package", package_id=pkg_id, size=2, label_cost=None,
+                              contents=[{"supply_id": mailer.pk, "quantity": 2}])
+        self.assertFalse(err, data)
+        pkg = Package.objects.get(pk=pkg_id)
+        self.assertEqual((pkg.size, pkg.label_cost, PackageLine.objects.get().quantity), (2, None, D("2")))
+        data, err = self.call("set_order_kit", contents=[{"supply_id": level.pk, "quantity": 1}])
+        self.assertFalse(err, data)
+        self.assertEqual((KitLine.objects.get().supply, data["cost_per_order_now"]), (level, "0.08"))
+
+        sync.save_receipt(RECEIPT)
+        rid = RECEIPT["receipt_id"]
+        data, err = self.call("set_order_package", receipt_id=rid, package_id=pkg_id, note="two figs, one mailer")
+        self.assertFalse(err, data)
+        self.assertEqual((data["package"], data["package_how"]), ("Bubble mailer 8.5x12", "chosen"))
+        data, err = self.call("set_order_package", receipt_id=rid, package_id=None)
+        self.assertFalse(err, data)
+        self.assertFalse(OrderPackage.objects.exists())
+        _, err = self.call("set_order_package", receipt_id=1, package_id=pkg_id)
+        self.assertTrue(err)
+        self.assertEqual(Change.objects.filter(tool__in=["add_package", "update_package", "set_order_kit",
+                                                          "set_order_package"]).count(), 5)
+        data, _ = self.call("get_packaging")
+        self.assertEqual(data["packages"][0]["size"], 2)
+
+    def test_set_photo_from_a_public_link_only(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (40, 30), (200, 0, 0)).save(buf, "PNG")
+        with mock.patch("costing.photos.fetch", return_value=io.BytesIO(buf.getvalue())) as fetch:
+            data, err = self.call("set_photo", kind="supply", id=self.pla.pk, image_url="https://example.com/pla.png")
+        self.assertFalse(err, data)
+        fetch.assert_called_once_with("https://example.com/pla.png")
+        self.assertTrue(Supply.objects.get(pk=self.pla.pk).photo.name.startswith("photos/"))
+        self.assertEqual(Change.objects.get(tool="set_photo").after["source"], "https://example.com/pla.png")
+
+        data, err = self.call("set_photo", kind="product", id=self.p.pk, image_url="http://example.com/a.png")
+        self.assertTrue(err)
+        self.assertIn("https", data)
+        for private in ("192.168.100.100", "127.0.0.1", "100.72.86.71", "169.254.169.254", "10.0.0.5"):
+            with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", (private, 443))]):
+                data, err = self.call("set_photo", kind="product", id=self.p.pk, image_url="https://nas.example/a.png")
+            self.assertTrue(err, private)
+            self.assertIn("isn't a public website", data)
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.0.0.5", 443))]):
+            with self.assertRaises(photos.PhotoError):            # a redirect to a private address is refused too
+                photos._CheckedRedirects().redirect_request(None, None, 302, "Found", {}, "https://in.example/x")
+        self.assertFalse(Product.objects.get(pk=self.p.pk).photo)
 
     def test_claude_page_shows_new_key_once(self):
         r = self.client.post(reverse("key_new"), {"name": "Mac"})

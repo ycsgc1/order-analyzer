@@ -32,7 +32,7 @@ class PurchaseForm(forms.ModelForm):
 class PackageForm(forms.ModelForm):
     class Meta:
         model = Package
-        fields = ["name", "label_cost", "notes"]
+        fields = ["name", "size", "label_cost", "notes"]
         widgets = {"notes": forms.Textarea(attrs={"rows": 2})}
 
 

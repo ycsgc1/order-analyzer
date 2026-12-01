@@ -69,9 +69,12 @@
   <p class="help">Link each Etsy listing to the costed variant it sells, once; every order from it then uses that cost.
     For a listing with sizes, pick “Only Size: …” and link each size to its variant. Listings whose ID is on a product link themselves when there's one variant or the variant name matches the Etsy option.</p>
   {% for listing_id, p in pending %}
-  <div class="item-block">
+  <div class="item-block with-photo">
+    {% listing_image listing_id as etsy_img %}{% if etsy_img %}<img class="thumb" src="{{ etsy_img }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="thumb empty"></span>{% endif %}
+    <div>
     <p class="line-label"><strong>{{ p.title|truncatechars:90 }}</strong> <span class="muted">listing {{ listing_id }} · {{ p.count }} sold</span></p>
     {% include "orders/_link_form.html" with listing_id=listing_id pairs=p.pairs %}
+    </div>
   </div>
   {% empty %}<p class="muted">{% if receipt_count %}Every order item is linked. ✓{% else %}No orders pulled yet.{% endif %}</p>{% endfor %}
 </section>

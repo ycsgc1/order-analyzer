@@ -31,11 +31,23 @@
   - sold-listing renewals tied to orders
   - readable fee labels, and the Ledger check shows how each type counts
 
+- **v0.4.0 (2026-11-30), photos and package choices:**
+  - the sync pulls listings of every state (active, sold out, expired, inactive) with their main
+    photo; products, order items and unlinked listings show it unless the owner uploaded their own
+  - packages get a size rank: an order with several items is costed in the largest of their
+    packages (by size, then cost), and the owner can pick a different package for any one order
+  - connector: add/update packages, set the order kit, pick an order's package, set a product or
+    supply photo from a public https link (private and home-network addresses refused)
+
 ## Next
 
-- [ ] **Pirate Ship labels.** Pirate Ship has no API. Import its Shipments export (CSV) and match
-      by Etsy order number, falling back to tracking number. This replaces the label estimate with
-      the real cost, including later USPS adjustments.
+- [ ] **Pirate Ship labels.** Pirate Ship has no API. Import its shipment-history export
+      (Reports → View All Shipments, CSV/XLSX; turn on Order ID, tracking, service, cost, weight
+      and dimensions if offered) and match by Etsy order number, falling back to tracking number.
+      This replaces the label estimate with the real cost, including later USPS adjustments, and,
+      if dimensions are in the export, sets each order's package automatically. Keep only order
+      number, tracking, service, package, weight and cost; drop names and addresses. The
+      Transactions (billing) export is NOT enough: it only has "<buyer>: 1 Label Batch" and an amount.
 - [ ] **Multi-item quotes.** A calculator for any mix of items in one order.
 - [ ] **Monthly view.** Profit by month and by product from real orders, minus the shop costs
       that aren't tied to one order: Etsy Ads (`prolist`, $111.73 in the first 90 days of ledger)

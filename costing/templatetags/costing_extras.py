@@ -7,6 +7,24 @@ from .. import calc
 register = template.Library()
 
 
+@register.simple_tag(takes_context=True)
+def listing_image(context, listing_id, size="thumb"):
+    """URL of an Etsy listing's main photo, as the sync last saw it ('' if none).
+    `size` is "thumb" (170 px) or "full" (570 px). Looked up once per request."""
+    if not listing_id:
+        return ""
+    request = context.get("request")
+    images = getattr(request, "_listing_images", None)
+    if images is None:
+        from orders.models import Listing      # late import: orders depends on costing, not the reverse
+        images = {lid: (full, thumb) for lid, full, thumb in
+                  Listing.objects.exclude(image_url="").values_list("listing_id", "image_url", "thumb_url")}
+        if request is not None:
+            request._listing_images = images
+    full, thumb = images.get(int(listing_id), ("", ""))
+    return (thumb or full) if size == "thumb" else (full or thumb)
+
+
 @register.filter
 def money(v):
     """$1,234.56, with a real minus sign for negatives; '—' when not set."""

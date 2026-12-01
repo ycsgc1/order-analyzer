@@ -11,10 +11,10 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from costing import calc, engine
-from costing.models import Product, Variant
+from costing.models import Package, Product, Variant
 
 from . import ledger
-from .models import ItemLink, Receipt, ReceiptItem
+from .models import ItemLink, OrderPackage, Receipt, ReceiptItem
 
 ZERO = Decimal("0")
 
@@ -41,6 +41,9 @@ class OrderResult:
     flags: list[str] = field(default_factory=list)
     fees_actual: bool = False
     counted: bool = True              # False for canceled orders: shown, but not in totals
+    package: Package | None = None    # what the order is costed as shipping in
+    auto_package: Package | None = None   # the automatic pick: the largest of its items' packages
+    package_how: str = ""             # "chosen" (owner, for this order), "auto", or "" (none known)
 
     @property
     def profit(self):
@@ -70,8 +73,14 @@ class Analyzer:
         self.products = {}
         for p in Product.objects.prefetch_related("variants", "rows__cells").exclude(listing_id=None):
             self.products[p.listing_id] = p
+        self.package_choices = dict(OrderPackage.objects.values_list("receipt_id", "package_id"))
         self._variants = {}
         self._results = {}
+
+    @staticmethod
+    def largest(packages: list[Package]) -> Package | None:
+        """The package a multi-item order needs: the highest size, then the dearest to ship."""
+        return max(packages, key=lambda p: (p.size or 0, p.breakdown.total + (p.label_cost or ZERO)), default=None)
 
     def match(self, item: ReceiptItem) -> tuple[Variant | None, str]:
         pairs = set(item.pairs)
@@ -158,13 +167,22 @@ class Analyzer:
             flags.append("cost incomplete")
 
         b.lines.append(calc.Line("Order kit", -self.ctx.kit.total, "goes in every order once"))
-        pkg = max(packages, key=lambda p: p.breakdown.total + (p.label_cost or ZERO), default=None)
+        auto = self.largest(packages)
+        chosen = self.ctx.packages.get(self.package_choices.get(receipt.receipt_id))
+        pkg = chosen or auto
+        how = "chosen" if chosen else ("auto" if auto else "")
         if pkg is None:
             b.lines.append(calc.Line("Packaging", None, "no package known for these items"))
             b.lines.append(calc.Line("Shipping label", None, "estimate needs a package"))
             flags.append("no package")
         else:
-            b.lines.append(calc.Line("Packaging", -pkg.breakdown.total, f"{pkg.name} (estimate)"))
+            if chosen:
+                why = "chosen for this order"
+            elif len({p.pk for p in packages}) > 1:
+                why = "the largest of its items' packages"
+            else:
+                why = "estimate"
+            b.lines.append(calc.Line("Packaging", -pkg.breakdown.total, f"{pkg.name} ({why})"))
             if pkg.label_cost is None:
                 b.lines.append(calc.Line("Shipping label", None, f"label cost not set on {pkg.name}"))
                 flags.append("no label cost")
@@ -217,7 +235,8 @@ class Analyzer:
                                        f"estimate: {calc.num(rates.processing_pct)}% + {calc.money(rates.processing_fixed)}"))
         b.lines += fee_lines
         fees = sum((ln.amount for ln in fee_lines), ZERO)
-        return OrderResult(receipt, items, b, flags, fees_actual=bool(groups) or processing is not None, fees=fees)
+        return OrderResult(receipt, items, b, flags, fees_actual=bool(groups) or processing is not None, fees=fees,
+                           package=pkg, auto_package=auto, package_how=how)
 
     def orders(self, receipts) -> list[OrderResult]:
         return [self.order(r) for r in receipts]

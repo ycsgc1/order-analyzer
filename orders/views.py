@@ -9,11 +9,11 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
-from costing.models import Product, Variant
+from costing.models import Package, Product, Variant
 
 from . import analysis, ledger
 from .etsy import Client, EtsyError
-from .models import EtsyConnection, ItemLink, LedgerEntry, Listing, Receipt, ReceiptItem, SyncRun
+from .models import EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Receipt, ReceiptItem, SyncRun
 
 
 def redirect_uri(request) -> str:
@@ -66,7 +66,26 @@ def order(request, pk):
     return render(request, "orders/order.html", {
         "r": result, "receipt": receipt, "variant_choices": variant_choices(),
         "ledger": receipt.ledger.all(), "payments": receipt.payments.all(),
+        "packages": Package.objects.order_by("size", "name"),
     })
+
+
+@require_POST
+def order_package(request, pk):
+    receipt = get_object_or_404(Receipt, pk=pk)
+    raw = request.POST.get("package", "").strip()
+    if not raw:
+        OrderPackage.objects.filter(receipt_id=receipt.pk).delete()
+        messages.success(request, "Back to automatic: the largest package among this order's items.")
+    else:
+        try:
+            package = Package.objects.get(pk=int(raw))
+        except (ValueError, Package.DoesNotExist):
+            messages.error(request, "That package doesn't exist any more.")
+            return redirect(reverse("order", args=[pk]) + "#package")
+        OrderPackage.objects.update_or_create(receipt_id=receipt.pk, defaults={"package": package})
+        messages.success(request, f"This order now ships in {package.name}.")
+    return redirect(reverse("order", args=[pk]) + "#package")
 
 
 @require_POST

@@ -21,6 +21,7 @@ OVERLAP = timedelta(days=2)
 FIRST_PULL = timedelta(days=90)
 LEDGER_WINDOW = timedelta(days=30)
 CENT = Decimal("0.01")
+LISTING_STATES = ("active", "sold_out", "expired", "inactive")
 
 
 def money(m) -> Decimal | None:
@@ -145,14 +146,26 @@ def link_renewals() -> int:
     return linked
 
 
+def main_image(li: dict) -> dict | None:
+    """The listing's first photo (lowest rank), from `includes=Images`."""
+    images = [i for i in (li.get("images") or []) if isinstance(i, dict)]
+    return min(images, key=lambda i: i.get("rank") or 999) if images else None
+
+
 def save_listing(li: dict) -> Listing:
-    obj, _ = Listing.objects.update_or_create(listing_id=li["listing_id"], defaults={
+    defaults = {
         "title": (li.get("title") or "")[:300],
         "state": li.get("state") or "",
         "url": (li.get("url") or "")[:500],
         "price": money(li.get("price")),
         "updated": stamp(li.get("updated_timestamp") or li.get("last_modified_timestamp")),
-    })
+    }
+    if "images" in li:          # only when Etsy sent images, so a reply without them keeps the old photo
+        img = main_image(li) or {}
+        full = img.get("url_570xN") or img.get("url_fullxfull") or ""
+        defaults["image_url"] = full[:500]
+        defaults["thumb_url"] = (img.get("url_170x135") or img.get("url_75x75") or full)[:500]
+    obj, _ = Listing.objects.update_or_create(listing_id=li["listing_id"], defaults=defaults)
     return obj
 
 
@@ -225,13 +238,15 @@ def run(client: Client | None = None, trigger="schedule") -> SyncRun:
         except EtsyError as e:
             notes.append(f"Ledger (fees) not pulled: {e}")
 
-        # 4. Active listings, for titles when linking order items to products
-        try:
-            for li in client.get_all("shops/{shop_id}/listings", {"state": "active"}):
-                save_listing(li)
-                result.listings += 1
-        except EtsyError as e:
-            notes.append(f"Listings not pulled: {e}")
+        # 4. Listings with their main photo, for titles and pictures. Sold-out and expired ones too,
+        #    so older orders still show what was sold. Each state is tried on its own.
+        for state in LISTING_STATES:
+            try:
+                for li in client.get_all("shops/{shop_id}/listings", {"state": state, "includes": "Images"}):
+                    save_listing(li)
+                    result.listings += 1
+            except EtsyError as e:
+                notes.append(f"{state.replace('_', ' ').capitalize()} listings not pulled: {e}")
 
         conn.receipts_synced_to = now
         conn.save(update_fields=["receipts_synced_to", "ledger_synced_to"])

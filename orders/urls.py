@@ -5,6 +5,7 @@ from . import views
 urlpatterns = [
     path("orders/", views.orders, name="orders"),
     path("orders/<int:pk>/", views.order, name="order"),
+    path("orders/<int:pk>/package", views.order_package, name="order_package"),
     path("orders/link", views.link_item, name="link_item"),
     path("etsy/", views.etsy, name="etsy"),
     path("etsy/keys", views.etsy_keys, name="etsy_keys"),

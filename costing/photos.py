@@ -1,5 +1,10 @@
 """Photo uploads: shrunk to 1600 px, re-saved as JPEG without EXIF (drops phone GPS and camera data)."""
 import io
+import ipaddress
+import socket
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -8,6 +13,7 @@ from django.core.files.base import ContentFile
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 MAX_SIDE = 1600
+MAX_DOWNLOAD = 10 * 1024 * 1024
 
 
 class PhotoError(ValueError):
@@ -32,6 +38,44 @@ def process(upload) -> ContentFile:
     out = io.BytesIO()
     img.save(out, "JPEG", quality=85, optimize=True)   # no exif= argument, so none is written
     return ContentFile(out.getvalue(), name=f"{uuid.uuid4().hex}.jpg")
+
+
+def check_public_url(url: str):
+    """Only https links to public internet hosts. The app sits on the home network, so a link to a
+    private, loopback, link-local or Tailscale (CGNAT) address is refused rather than fetched."""
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or not u.hostname:
+        raise PhotoError("Use an https:// link to an image on a public website.")
+    try:
+        infos = socket.getaddrinfo(u.hostname, u.port or 443, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError):
+        raise PhotoError(f"Couldn't find the website {u.hostname}.")
+    for info in infos:
+        if not ipaddress.ip_address(info[4][0].split("%")[0]).is_global:
+            raise PhotoError(f"{u.hostname} isn't a public website, so the app won't fetch from it.")
+
+
+class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        check_public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(url: str) -> io.BytesIO:
+    """Download an image from a public https link (redirects are checked too), at most 10 MB."""
+    check_public_url(url)
+    opener = urllib.request.build_opener(_CheckedRedirects)
+    req = urllib.request.Request(url, headers={"User-Agent": "OrderAnalyzer photo fetch", "Accept": "image/*"})
+    try:
+        with opener.open(req, timeout=20) as resp:
+            data = resp.read(MAX_DOWNLOAD + 1)
+    except PhotoError:
+        raise
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise PhotoError(f"Couldn't download that photo: {getattr(e, 'reason', e)}")
+    if len(data) > MAX_DOWNLOAD:
+        raise PhotoError("That file is over 10 MB.")
+    return io.BytesIO(data)
 
 
 def set_photo(obj, upload):

@@ -158,6 +158,11 @@ th[aria-sort=descending]::after { content: " ▼"; }
 .photo-col { width: 52px; padding-right: 0 !important; }
 .thumb { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; display: block; background: var(--surface-2); }
 .thumb.empty { border: 1px dashed var(--line); background: transparent; }
+.thumb.tiny { width: 24px; height: 24px; border-radius: 4px; flex: 0 0 auto; }
+.item-line { display: flex; align-items: center; gap: .45rem; margin: .1rem 0; }
+.item-block.with-photo { display: flex; gap: .75rem; align-items: flex-start; }
+.item-block.with-photo > div { flex: 1 1 auto; min-width: 0; }
+.photo-note { font-size: .8rem; margin: .35rem 0 0; }
 
 .grid th { font-size: .78rem; text-align: left; color: var(--muted); padding: .3rem .4rem; vertical-align: bottom; white-space: nowrap; }
 .grid td { padding: .3rem .4rem; border-top: 1px solid var(--line); white-space: nowrap; }
