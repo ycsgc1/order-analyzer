@@ -4,6 +4,10 @@ asgiref==3.13.0
     # via django
 django==5.2.19
     # via order-analyzer
+et-xmlfile==2.0.0
+    # via openpyxl
+openpyxl==3.1.5
+    # via order-analyzer
 pillow==13.0.0
     # via order-analyzer
 sqlparse==0.6.1

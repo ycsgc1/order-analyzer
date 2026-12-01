@@ -7,6 +7,7 @@ urlpatterns = [
     path("orders/<int:pk>/", views.order, name="order"),
     path("orders/<int:pk>/package", views.order_package, name="order_package"),
     path("orders/link", views.link_item, name="link_item"),
+    path("pirate-ship/", views.pirate_ship, name="pirate_ship"),
     path("etsy/", views.etsy, name="etsy"),
     path("etsy/keys", views.etsy_keys, name="etsy_keys"),
     path("etsy/settings", views.etsy_settings, name="etsy_settings"),

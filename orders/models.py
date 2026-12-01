@@ -178,6 +178,30 @@ class ItemLink(models.Model):
         constraints = [models.UniqueConstraint(fields=["listing_id", "match"], name="one_link_per_match")]
 
 
+class Shipment(models.Model):
+    """One Pirate Ship label, from its shipment-history export. Only what costing needs is kept:
+    no recipient name, email or address. `name_key` is a one-way hash of the recipient's name,
+    used only to match a label to its order when Etsy has no tracking number for it."""
+    tracking = models.CharField(max_length=60, unique=True)
+    created = models.DateTimeField()
+    cost = models.DecimalField(max_digits=10, decimal_places=2)
+    status = models.CharField(max_length=40, blank=True)           # Purchased, Refunded…
+    saved_package = models.CharField(max_length=120, blank=True)    # Pirate Ship's preset name
+    source = models.CharField(max_length=40, blank=True)            # "Etsy" when made from an Etsy order
+    name_key = models.CharField(max_length=24, blank=True)
+    receipt_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    match = models.CharField(max_length=20, blank=True)             # "tracking", "name+date" or ""
+    imported = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created"]
+
+    @property
+    def counts(self) -> bool:
+        """Refunded and voided labels cost nothing."""
+        return self.status.lower() not in ("refunded", "voided", "void")
+
+
 class OrderPackage(models.Model):
     """The owner's choice of package for one order, overriding the automatic pick (the largest of
     its items' packages). Keyed by Etsy's receipt id, like ItemLink by listing id, so a backup

@@ -29,17 +29,17 @@ from .models import (KitLine, Package, PackageLine, Product, Purchase, RecipeCel
 
 
 def _orders_models():
-    from orders.models import ItemLink, OrderPackage   # late import: orders depends on costing, not the reverse
-    return ItemLink, OrderPackage
+    from orders.models import ItemLink, OrderPackage, Shipment   # late import: orders depends on costing
+    return ItemLink, OrderPackage, Shipment
 
 FORMAT = "3d-mountables-unit-costs"
-VERSION = 3          # 2 added item_links (Etsy listing → variant); 3 added package size and order_packages
+VERSION = 4          # 2 added item_links; 3 package size and order_packages; 4 Pirate Ship labels and names
 
 # Parents before children: import creates in this order, deletes in reverse.
 TABLES = [
     ("supplies", Supply, ["id", "name", "category", "unit", "notes", "photo"]),
     ("purchases", Purchase, ["id", "supply_id", "date", "vendor", "quantity", "total_paid", "notes"]),
-    ("packages", Package, ["id", "name", "size", "label_cost", "notes"]),
+    ("packages", Package, ["id", "name", "size", "label_cost", "pirate_ship_names", "notes"]),
     ("package_lines", PackageLine, ["id", "package_id", "supply_id", "quantity"]),
     ("kit_lines", KitLine, ["id", "supply_id", "quantity"]),
     ("products", Product, ["id", "name", "listing_id", "category", "shipping_charged", "package_id",
@@ -52,15 +52,18 @@ TABLES = [
 
 
 def tables():
-    item_link, order_package = _orders_models()
+    item_link, order_package, shipment = _orders_models()
     return TABLES + [("item_links", item_link, ["id", "listing_id", "match", "variant_id"]),
-                     ("order_packages", order_package, ["id", "receipt_id", "package_id", "note"])]
+                     ("order_packages", order_package, ["id", "receipt_id", "package_id", "note"]),
+                     ("shipments", shipment, ["id", "tracking", "created", "cost", "status", "saved_package",
+                                              "source", "name_key", "receipt_id", "match"])]
 SETTINGS_FIELDS = [f.name for f in ShopSettings._meta.concrete_fields if f.name != "id"]
 PHOTO_NAME = re.compile(r"photos/[A-Za-z0-9_.-]+")
 
 README = """3D Mountables unit cost calculator: full export
 ==================================================
-unit-costs.json  Every costing record, your Etsy item links and your per-order package choices. Flat tables; rows point at each other by id
+unit-costs.json  Every costing record, your Etsy item links, your per-order package choices and the
+                 imported Pirate Ship labels (no names or addresses). Flat tables; rows point at each other by id
                  (e.g. a purchase's supply_id is the id of a row in "supplies").
                  Money and quantities are strings, so no rounding sneaks in.
                  The app's Backup page imports this file back.

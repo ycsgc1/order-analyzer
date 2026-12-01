@@ -57,6 +57,7 @@
     <h2>Package</h2>
     <p class="card-sub">
       {% if r.package_how == "chosen" %}You picked this package for this order.
+      {% elif r.package_how == "pirate_ship" %}From the Pirate Ship label's saved package.
       {% elif r.package_how == "auto" %}Automatic: the largest package among this order's items (by size, then cost).
       {% else %}None of these items has a package yet. Set one on the product, or pick one here.{% endif %}
     </p>
@@ -69,6 +70,12 @@
       </select>
       <button class="btn small">Save</button>
     </form>
+    {% if r.labels %}
+    <h3>Pirate Ship label{{ r.labels|length|pluralize }}</h3>
+    <ul class="plain">
+      {% for sh in r.labels %}<li>{{ sh.created|date:"M j, Y" }} · {{ sh.saved_package|default:"no saved package" }} · <strong>{{ sh.cost|money }}</strong>{% if not sh.counts %} <span class="badge">{{ sh.status|lower }}, not counted</span>{% endif %}<span class="line-detail">{{ sh.tracking }}{% if sh.match == "name+date" %} · matched by name and date{% endif %}</span></li>{% endfor %}
+    </ul>
+    {% else %}<p class="muted">No Pirate Ship label matched yet, so the label cost is an estimate. <a href="{% url 'pirate_ship' %}">Import labels</a>.</p>{% endif %}
   </article>
 
   <article class="card">

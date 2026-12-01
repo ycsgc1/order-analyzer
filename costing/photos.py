@@ -78,6 +78,22 @@ def fetch(url: str) -> io.BytesIO:
     return io.BytesIO(data)
 
 
+MAX_UPLOAD = 15 * 1024 * 1024
+
+
+def decode_base64(data: str) -> io.BytesIO:
+    """An image sent as base64 (the connector's way of uploading a file)."""
+    import base64
+    import binascii
+    if len(data) > MAX_UPLOAD * 4 // 3 + 4:
+        raise PhotoError("That file is over 15 MB.")
+    try:
+        raw = base64.b64decode(data.split(",", 1)[1] if data.startswith("data:") else data, validate=True)
+    except (binascii.Error, ValueError):
+        raise PhotoError("image_base64 isn't valid base64.")
+    return io.BytesIO(raw)
+
+
 def set_photo(obj, upload):
     content = process(upload)
     obj.photo.save(content.name, content, save=True)

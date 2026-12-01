@@ -14,7 +14,7 @@ from costing import calc, engine
 from costing.models import Package, Product, Variant
 
 from . import ledger
-from .models import ItemLink, OrderPackage, Receipt, ReceiptItem
+from .models import ItemLink, OrderPackage, Receipt, ReceiptItem, Shipment
 
 ZERO = Decimal("0")
 
@@ -43,7 +43,8 @@ class OrderResult:
     counted: bool = True              # False for canceled orders: shown, but not in totals
     package: Package | None = None    # what the order is costed as shipping in
     auto_package: Package | None = None   # the automatic pick: the largest of its items' packages
-    package_how: str = ""             # "chosen" (owner, for this order), "auto", or "" (none known)
+    package_how: str = ""             # "chosen" (owner), "pirate_ship" (the label's saved package), "auto", or ""
+    labels: list = field(default_factory=list)   # Pirate Ship labels matched to this order (refunded ones too)
 
     @property
     def profit(self):
@@ -74,6 +75,10 @@ class Analyzer:
         for p in Product.objects.prefetch_related("variants", "rows__cells").exclude(listing_id=None):
             self.products[p.listing_id] = p
         self.package_choices = dict(OrderPackage.objects.values_list("receipt_id", "package_id"))
+        self.labels = defaultdict(list)
+        for sh in Shipment.objects.exclude(receipt_id=None).order_by("created"):
+            self.labels[sh.receipt_id].append(sh)
+        self.ps_packages = {k: p for p in self.ctx.packages.values() for k in p.ps_keys()}
         self._variants = {}
         self._results = {}
 
@@ -168,27 +173,38 @@ class Analyzer:
 
         b.lines.append(calc.Line("Order kit", -self.ctx.kit.total, "goes in every order once"))
         auto = self.largest(packages)
+        all_labels = self.labels.get(receipt.receipt_id, [])
+        labels = [sh for sh in all_labels if sh.counts]
+        from_label = self.largest([self.ps_packages[k] for sh in labels
+                                   if (k := Package.ps_key(sh.saved_package)) in self.ps_packages])
         chosen = self.ctx.packages.get(self.package_choices.get(receipt.receipt_id))
-        pkg = chosen or auto
-        how = "chosen" if chosen else ("auto" if auto else "")
+        pkg = chosen or from_label or auto
+        how = "chosen" if chosen else "pirate_ship" if from_label else "auto" if auto else ""
         if pkg is None:
             b.lines.append(calc.Line("Packaging", None, "no package known for these items"))
-            b.lines.append(calc.Line("Shipping label", None, "estimate needs a package"))
             flags.append("no package")
         else:
             if chosen:
                 why = "chosen for this order"
+            elif from_label:
+                why = "from the Pirate Ship label"
             elif len({p.pk for p in packages}) > 1:
                 why = "the largest of its items' packages"
             else:
                 why = "estimate"
             b.lines.append(calc.Line("Packaging", -pkg.breakdown.total, f"{pkg.name} ({why})"))
-            if pkg.label_cost is None:
-                b.lines.append(calc.Line("Shipping label", None, f"label cost not set on {pkg.name}"))
-                flags.append("no label cost")
-            else:
-                b.lines.append(calc.Line("Shipping label", -pkg.label_cost,
-                                         f"typical label for {pkg.name} (estimate until Pirate Ship import)"))
+        if labels:
+            n = len(labels)
+            b.lines.append(calc.Line("Shipping label", -sum((sh.cost for sh in labels), ZERO),
+                                     "actual, from Pirate Ship" + (f" ({n} labels)" if n > 1 else "")))
+        elif pkg is None:
+            b.lines.append(calc.Line("Shipping label", None, "estimate needs a package"))
+        elif pkg.label_cost is None:
+            b.lines.append(calc.Line("Shipping label", None, f"label cost not set on {pkg.name}"))
+            flags.append("no label cost")
+        else:
+            b.lines.append(calc.Line("Shipping label", -pkg.label_cost,
+                                     f"typical label for {pkg.name} (estimate: no Pirate Ship label matched)"))
 
         # Etsy's fees. Actual where the ledger has entries tied to this order (refunds of fees net
         # against them), estimated from Settings where it doesn't. Processing comes from the payment.
@@ -236,7 +252,7 @@ class Analyzer:
         b.lines += fee_lines
         fees = sum((ln.amount for ln in fee_lines), ZERO)
         return OrderResult(receipt, items, b, flags, fees_actual=bool(groups) or processing is not None, fees=fees,
-                           package=pkg, auto_package=auto, package_how=how)
+                           package=pkg, auto_package=auto, package_how=how, labels=all_labels)
 
     def orders(self, receipts) -> list[OrderResult]:
         return [self.order(r) for r in receipts]

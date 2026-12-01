@@ -19,6 +19,7 @@
       <a href="{% url 'supplies' %}" {% if u == 'supplies' or u == 'supply' or u == 'purchase_edit' %}aria-current="page"{% endif %}>Supplies</a>
       <a href="{% url 'packaging' %}" {% if u == 'packaging' or u == 'package' %}aria-current="page"{% endif %}>Packaging</a>
       <a href="{% url 'etsy' %}" {% if u == 'etsy' %}aria-current="page"{% endif %}>Etsy</a>
+      <a href="{% url 'pirate_ship' %}" {% if u == 'pirate_ship' %}aria-current="page"{% endif %}>Pirate Ship</a>
       <a href="{% url 'settings' %}" {% if u == 'settings' %}aria-current="page"{% endif %}>Settings</a>
       <a href="{% url 'backup' %}" {% if u == 'backup' %}aria-current="page"{% endif %}>Backup</a>
       <a href="{% url 'claude' %}" {% if u == 'claude' or u == 'key_new' %}aria-current="page"{% endif %}>Claude</a>

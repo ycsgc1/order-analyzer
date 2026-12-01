@@ -13,9 +13,10 @@ from django.utils import timezone
 
 from costing.models import KitLine, Package, PackageLine, Product, Purchase, RecipeRow, Supply, Variant
 
-from . import analysis, etsy, sync
+from . import analysis, etsy, pirateship, sync
 from .management.commands import etsy_sync as etsy_sync_cmd
-from .models import EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Payment, Receipt, ReceiptItem, SyncRun
+from .models import (EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Payment, Receipt, ReceiptItem,
+                     Shipment, SyncRun)
 
 
 def m(cents, divisor=100):
@@ -455,6 +456,97 @@ class PhotoAndPackageViewTests(AnalysisTests):
         portability.import_zip(io.BytesIO(blob))
         choice = OrderPackage.objects.get()
         self.assertEqual((choice.package.name, choice.package.size, choice.note), ("Mailer", 3, "two in one mailer"))
+
+
+PS_HEADER = "Created Date,Recipient,Email,Tracking Number,Cost,Status,Batch,Label Size,Saved Package,Ship From,Tracking Status,Source"
+PS_ROWS = [
+    # on Etsy's record of the order: matched by tracking number
+    '11/24/25 3:08 PM EST,Pat Buyer,pat@example.com,9400 1000 0000 0000 0000 01,5.52,Purchased,Pat Buyer,4x6,Bubble Mailer 4 Oz.,Home,Delivered,Etsy',
+    # no tracking on Etsy, same recipient two days later: matched by name and date; refunded, so not counted
+    '11/26/25 9:00 AM EST,PAT  buyer,pat@example.com,LM123456789US,14.99,Refunded,Pat Buyer,4x6,"6"" Cube 1 Lb (Modified)",Home,Delivered,Etsy',
+    # someone else, long before: no order here
+    '1/2/25 11:16 PM EST,Sam Other,sam@example.com,9400100000000000000009,4.80,Purchased,Sam Other,4x6,Small Box 8oz,Home,Delivered,',
+    # no tracking number: skipped
+    '1/3/25 10:00 AM EST,Sam Other,sam@example.com,,4.80,Purchased,Sam Other,4x6,Small Box 8oz,Home,Delivered,',
+]
+PS_CSV = ("\n".join([PS_HEADER] + PS_ROWS) + "\n").encode()
+
+
+class PirateShipTests(AnalysisTests):
+    def setUp(self):
+        super().setUp()
+        sync.save_receipt(dict(RECEIPT, shipments=[{"carrier_name": "USPS", "tracking_code": "9400100000000000000001"}]))
+        Package.objects.filter(name="Mailer").update(pirate_ship_names="Bubble Mailer 4 Oz.\n8.5 x 11 Bubble Mailer 4 oz.")
+
+    def test_import_matches_by_tracking_then_name_and_date(self):
+        rep = pirateship.import_file(PS_CSV, "shipments.csv")
+        self.assertEqual((rep["rows"], rep["new"], rep["skipped_no_tracking"]), (4, 3, 1))
+        self.assertEqual((rep["matched_by_tracking"], rep["matched_by_name_and_date"], rep["unmatched"], rep["refunded"]),
+                         (1, 1, 1, 1))
+        a = Shipment.objects.get(tracking="9400100000000000000001")
+        self.assertEqual((a.receipt_id, a.match, a.cost, a.saved_package), (RECEIPT["receipt_id"], "tracking", D("5.52"),
+                                                                             "Bubble Mailer 4 Oz."))
+        self.assertEqual(Shipment.objects.get(tracking="LM123456789US").match, "name+date")
+        mailer = next(g for g in rep["saved_packages"] if g["saved_package"] == "Bubble Mailer 4 Oz.")
+        self.assertEqual((mailer["package"], mailer["median_cost"]), ("Mailer", "5.52"))
+        again = pirateship.import_file(PS_CSV, "shipments.csv")             # re-import: updated, not doubled
+        self.assertEqual((again["new"], again["updated"], Shipment.objects.count()), (0, 3, 3))
+
+    def test_names_emails_and_addresses_are_not_kept(self):
+        from costing import portability
+        pirateship.import_file(PS_CSV, "shipments.csv")
+        stored = json.dumps(list(Shipment.objects.values()), default=str) + json.dumps(portability.snapshot(), default=str)
+        for secret in ("Pat", "pat@example.com", "Sam Other", "Home"):
+            self.assertNotIn(secret, stored)
+        self.assertEqual(Shipment.objects.get(tracking="LM123456789US").name_key, pirateship.name_key("Pat Buyer"))
+
+    def test_actual_label_cost_and_package_from_the_label(self):
+        Product.objects.filter(pk=self.product.pk).update(package=None)     # the item has no package of its own
+        pirateship.import_file(PS_CSV, "shipments.csv")
+        res = analysis.Analyzer().order(Receipt.objects.get())
+        lines = {ln.label: (ln.amount, ln.detail) for ln in res.breakdown.lines}
+        self.assertEqual(lines["Shipping label"], (D("-5.52"), "actual, from Pirate Ship"))   # the refund isn't counted
+        self.assertEqual(lines["Packaging"], (D("-0.30"), "Mailer (from the Pirate Ship label)"))
+        self.assertEqual((res.package_how, len(res.labels)), ("pirate_ship", 2))
+        self.assertNotIn("no package", res.flags)
+        box = Package.objects.create(name="Box")                           # the owner's pick still wins
+        OrderPackage.objects.create(receipt_id=RECEIPT["receipt_id"], package=box)
+        self.assertEqual(analysis.Analyzer().order(Receipt.objects.get()).package_how, "chosen")
+
+    def test_xlsx_export_and_bad_files(self):
+        from openpyxl import Workbook
+        import csv as csvmod, io
+        wb = Workbook()
+        for n, row in enumerate(csvmod.reader(io.StringIO(PS_CSV.decode()))):
+            wb.active.append([float(v) if n and i == 4 and v else v for i, v in enumerate(row)])   # costs as numbers
+        buf = io.BytesIO()
+        wb.save(buf)
+        rep = pirateship.import_file(buf.getvalue(), "Pirate Ship shipments.xlsx")
+        self.assertEqual((rep["new"], rep["matched_by_tracking"]), (3, 1))
+        with self.assertRaises(pirateship.PirateShipError):
+            pirateship.import_file(b"Date,Type,Description,Total,Balance\n1/1/25,Label,x,-4.33,0\n", "transactions.csv")
+        self.assertEqual(Package.ps_key('  6" Cube 8oz  (Modified) '), '6" cube 8oz')
+
+    def test_labels_for_orders_pulled_later_match_on_the_next_sync(self):
+        Receipt.objects.all().delete()
+        pirateship.import_file(PS_CSV, "shipments.csv")
+        self.assertEqual(Shipment.objects.exclude(receipt_id=None).count(), 0)
+        fake = FakeEtsy(receipts=[dict(RECEIPT, shipments=[{"tracking_code": "9400100000000000000001"}])])
+        self.assertTrue(sync.run(client(connected(), fake)).ok)
+        self.assertEqual(Shipment.objects.get(tracking="9400100000000000000001").match, "tracking")
+
+    def test_upload_page_and_order_page(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.assertEqual(self.client.get(reverse("pirate_ship")).status_code, 200)
+        resp = self.client.post(reverse("pirate_ship"), {"export": SimpleUploadedFile("s.csv", PS_CSV, "text/csv")})
+        self.assertEqual(resp.status_code, 302)
+        page = self.client.get(reverse("pirate_ship"))
+        self.assertContains(page, "Bubble Mailer 4 Oz.")
+        self.assertContains(page, "9400100000000000000009")                # the unmatched one is listed
+        self.assertNotContains(page, "Sam Other")
+        self.assertContains(self.client.get(reverse("order", args=[RECEIPT["receipt_id"]])), "9400100000000000000001")
+        bad = self.client.post(reverse("pirate_ship"), {"export": SimpleUploadedFile("t.csv", b"a,b\n1,2\n")}, follow=True)
+        self.assertContains(bad, "shipment export")
 
 
 class LoopTests(TempData):

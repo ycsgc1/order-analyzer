@@ -109,6 +109,9 @@ class Package(models.Model):
     size = models.PositiveSmallIntegerField(null=True, blank=True,
                                             help_text="1 = smallest. An order with several items ships in the "
                                                       "largest of their packages; blank counts as smallest.")
+    pirate_ship_names = models.TextField(blank=True, verbose_name="Pirate Ship saved packages",
+                                         help_text="One per line, as Pirate Ship names them (e.g. 6\" Cube 1 Lb). "
+                                                   "Imported labels with these names count as this package.")
     notes = models.TextField(blank=True)
 
     class Meta:
@@ -116,6 +119,15 @@ class Package(models.Model):
 
     def __str__(self):
         return self.name
+
+    @staticmethod
+    def ps_key(name: str) -> str:
+        """Pirate Ship saved-package name, normalised: case, spacing and a trailing "(Modified)" don't matter."""
+        name = " ".join((name or "").split()).lower()
+        return name.removesuffix("(modified)").strip()
+
+    def ps_keys(self) -> set[str]:
+        return {self.ps_key(n) for n in self.pirate_ship_names.splitlines() if n.strip()}
 
 
 class PackageLine(models.Model):

@@ -197,6 +197,42 @@ class MCPTests(TestCase):
                 photos._CheckedRedirects().redirect_request(None, None, 302, "Found", {}, "https://in.example/x")
         self.assertFalse(Product.objects.get(pk=self.p.pk).photo)
 
+    def test_pirate_ship_import_summary_and_package_names(self):
+        import base64
+        from orders.tests import PS_CSV
+        sync.save_receipt(dict(RECEIPT, shipments=[{"tracking_code": "9400100000000000000001"}]))
+        pkg = Package.objects.create(name="Small mailer")
+        data, err = self.call("update_package", package_id=pkg.pk,
+                              pirate_ship_names=["Bubble Mailer 4 Oz.", "  Bubble Mailer 8 Oz. "])
+        self.assertFalse(err, data)
+        self.assertEqual(data["pirate_ship_names"], ["Bubble Mailer 4 Oz.", "Bubble Mailer 8 Oz."])
+        data, err = self.call("import_pirate_ship", file_base64=base64.b64encode(PS_CSV).decode(), filename="s.csv")
+        self.assertFalse(err, data)
+        self.assertEqual((data["new"], data["matched_by_tracking"], data["matched_by_name_and_date"]), (3, 1, 1))
+        _, err = self.call("import_pirate_ship", file_base64="not base64!!")
+        self.assertTrue(err)
+        data, err = self.call("pirate_ship_summary", include_unmatched=True)
+        self.assertFalse(err, data)
+        self.assertEqual([u["tracking"] for u in data["unmatched_labels"]], ["9400100000000000000009"])
+        self.assertEqual(next(g for g in data["saved_packages"] if g["saved_package"] == "Bubble Mailer 4 Oz.")["package"],
+                         "Small mailer")
+        data, err = self.call("get_order", receipt_id=RECEIPT["receipt_id"])
+        self.assertEqual(len(data["pirate_ship_labels"]), 2)
+        self.assertEqual(Change.objects.filter(tool="import_pirate_ship").count(), 1)
+
+    def test_set_photo_from_a_file(self):
+        import base64
+        buf = io.BytesIO()
+        Image.new("RGB", (30, 30), (0, 0, 200)).save(buf, "PNG")
+        data, err = self.call("set_photo", kind="supply", id=self.pla.pk,
+                              image_base64=base64.b64encode(buf.getvalue()).decode(), source="Insert Card/insert-preview.png")
+        self.assertFalse(err, data)
+        self.assertEqual(Change.objects.get(tool="set_photo").after["source"], "Insert Card/insert-preview.png")
+        _, err = self.call("set_photo", kind="supply", id=self.pla.pk)
+        self.assertTrue(err)                                        # neither a link nor a file
+        _, err = self.call("set_photo", kind="supply", id=self.pla.pk, image_base64="aGVsbG8=")
+        self.assertTrue(err)                                        # not an image
+
     def test_claude_page_shows_new_key_once(self):
         r = self.client.post(reverse("key_new"), {"name": "Mac"})
         self.assertContains(r, "ORDER_ANALYZER_MCP_KEY=oa_")

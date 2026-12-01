@@ -1,0 +1,63 @@
+{% extends "costing/base.html" %}
+{% load costing_extras %}
+{% block title %}Pirate Ship{% endblock %}
+{% block content %}
+<h1>Pirate Ship</h1>
+<p class="lede">Real label costs. Each imported label is matched to its Etsy order, and its cost replaces the estimate. Its saved package also tells the order which package it shipped in.</p>
+
+<section class="panel">
+  <h2>Import labels</h2>
+  <p class="help">In Pirate Ship: <strong>Reports → View All Shipments → Export</strong> (CSV or XLSX). Import the whole history or just the latest month; labels already here are updated, not doubled. Names, emails and addresses in the file aren't kept.</p>
+  <form method="post" enctype="multipart/form-data" class="inline-form">
+    {% csrf_token %}
+    <input type="file" name="export" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+    <button class="btn primary">Import</button>
+  </form>
+  {% if s.labels %}
+  <p class="stats">{{ s.labels }} label{{ s.labels|pluralize }} from {{ s.first|date:"M j, Y" }} to {{ s.last|date:"M j, Y" }} ·
+    {{ s.matched_by_tracking }} matched by tracking number · {{ s.matched_by_name_and_date }} by name and date ·
+    {{ s.unmatched }} not on an order here{% if s.refunded %} · {{ s.refunded }} refunded (not counted){% endif %}</p>
+  {% endif %}
+</section>
+
+{% if s.saved_packages %}
+<section class="panel">
+  <h2>Saved packages</h2>
+  <p class="help">Which app package each Pirate Ship saved package counts as. To map one, add its name to the package's <em>Pirate Ship saved packages</em> box on the <a href="{% url 'packaging' %}">Packaging</a> page. “(Modified)” versions count as the same package.</p>
+  <div class="table-wrap">
+  <table class="data compact">
+    <thead><tr><th>Pirate Ship saved package</th><th class="n">Labels</th><th class="n">On orders here</th><th class="n">Typical cost</th><th>Counts as</th></tr></thead>
+    <tbody>
+    {% for g in s.saved_packages %}
+      <tr>
+        <td>{{ g.saved_package }}</td>
+        <td class="n">{{ g.labels }}</td>
+        <td class="n">{{ g.on_orders }}</td>
+        <td class="n">{{ g.median_cost|money }}</td>
+        <td>{% if g.package_id %}<a href="{% url 'package' g.package_id %}">{{ g.package }}</a>{% else %}<span class="badge warn">not mapped</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+
+{% if unmatched %}
+<section class="panel">
+  <h2>Labels not on an order here</h2>
+  <p class="help">Usually orders older than the Etsy pull{% if conn.pull_since %} (orders are pulled from {{ conn.pull_since|date:"M j, Y" }}){% endif %}: set an earlier <em>Pull orders since</em> date on the <a href="{% url 'etsy' %}">Etsy</a> page and they match on the next sync. Labels made outside Etsy stay here.</p>
+  <div class="table-wrap">
+  <table class="data compact">
+    <thead><tr><th>Created</th><th>Saved package</th><th class="n">Cost</th><th>Status</th><th>From</th><th>Tracking</th></tr></thead>
+    <tbody>
+    {% for sh in unmatched %}
+      <tr><td>{{ sh.created|date:"M j, Y" }}</td><td>{{ sh.saved_package|default:"—" }}</td><td class="n">{{ sh.cost|money }}</td>
+        <td>{{ sh.status }}</td><td>{{ sh.source|default:"manual" }}</td><td class="muted">{{ sh.tracking }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

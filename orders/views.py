@@ -11,9 +11,10 @@ from django.views.decorators.http import require_POST
 
 from costing.models import Package, Product, Variant
 
-from . import analysis, ledger
+from . import analysis, ledger, pirateship
 from .etsy import Client, EtsyError
-from .models import EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Receipt, ReceiptItem, SyncRun
+from .models import (EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Receipt, ReceiptItem, Shipment,
+                     SyncRun)
 
 
 def redirect_uri(request) -> str:
@@ -108,6 +109,28 @@ def unlink(request, pk):
     ItemLink.objects.filter(pk=pk).delete()
     messages.success(request, "Link removed.")
     return redirect(reverse("etsy") + "#links")
+
+
+# ---------------------------------------------------------------- pirate ship
+def pirate_ship(request):
+    if request.method == "POST":
+        upload = request.FILES.get("export")
+        if not upload:
+            messages.error(request, "Choose the export file first.")
+            return redirect("pirate_ship")
+        try:
+            rep = pirateship.import_file(upload.read(), upload.name)
+        except pirateship.PirateShipError as e:
+            messages.error(request, str(e))
+        else:
+            on_orders = rep["matched_by_tracking"] + rep["matched_by_name_and_date"]
+            messages.success(request, f"Read {rep['rows']} labels ({rep['new']} new, {rep['updated']} updated). "
+                                      f"{on_orders} are matched to orders here; {rep['unmatched']} aren't (yet).")
+        return redirect("pirate_ship")
+    return render(request, "orders/pirate_ship.html", {
+        "s": pirateship.summary(), "unmatched": Shipment.objects.filter(receipt_id=None)[:300],
+        "conn": EtsyConnection.load(),
+    })
 
 
 # ---------------------------------------------------------------- etsy connection

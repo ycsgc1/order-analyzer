@@ -1,6 +1,6 @@
 [project]
 name = "order-analyzer"
-version = "0.4.0"
+version = "0.5.0"
 description = "3D Mountables order analyzer: unit costs, Etsy orders and real profit"
 requires-python = ">=3.12"
 dependencies = [
@@ -8,6 +8,7 @@ dependencies = [
     "pillow>=11",
     "waitress>=3",
     "tzdata",        # time zones inside the slim Docker image
+    "openpyxl==3.1.5",
 ]
 
 [tool.uv]

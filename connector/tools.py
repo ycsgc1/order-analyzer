@@ -21,9 +21,9 @@ from django.db.models import Count, Max, Sum
 from costing import calc, engine, photos
 from costing.models import (KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow, ShopSettings,
                             Supply, Variant)
-from orders import analysis, ledger
+from orders import analysis, ledger, pirateship
 from orders.models import (EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Receipt, ReceiptItem,
-                           SyncRun)
+                           Shipment, SyncRun)
 
 from .models import Change
 
@@ -253,6 +253,7 @@ def get_packaging(args, key):
                           "items": [{"supply_id": k.supply_id, "supply": k.supply.name, "quantity": str(k.quantity)}
                                     for k in KitLine.objects.select_related("supply")]},
             "packages": [{"package_id": p.pk, "name": p.name, "size": p.size, "label_cost": money(p.label_cost),
+                          "pirate_ship_names": [n for n in p.pirate_ship_names.splitlines() if n.strip()],
                           "packaging_cost": money(p.breakdown.total), "lines": lines(p.breakdown)["lines"],
                           "contents": [{"supply_id": ln.supply_id, "quantity": str(ln.quantity)} for ln in p.lines.all()],
                           "notes": p.notes,
@@ -299,7 +300,10 @@ def get_order(args, key):
                                   "adjusted_gross", "adjusted_fees", "adjusted_net"]) for p in rc.payments.all()],
             "ledger": [{"entry_id": e.entry_id, "date": e.created.date().isoformat(), "type": e.ledger_type,
                         "description": e.description, "amount": money(e.amount), "reference": f"{e.reference_type} {e.reference_id}"}
-                       for e in rc.ledger.all()]}
+                       for e in rc.ledger.all()],
+            "pirate_ship_labels": [{"tracking": sh.tracking, "date": sh.created.date().isoformat(),
+                                    "saved_package": sh.saved_package, "cost": money(sh.cost), "status": sh.status,
+                                    "counted": sh.counts, "matched_by": sh.match} for sh in o.labels]}
 
 
 @tool("list_unlinked_items", "Etsy listings whose order items aren't matched to a costed product variant yet, "
@@ -600,22 +604,33 @@ def size_value(v):
 
 
 PACKAGE_FIELDS = ["name", "size", "label_cost", "notes"]
+PS_NAMES = {"type": "array", "items": STR,
+            "description": "Pirate Ship saved-package names that count as this package (e.g. '6\" Cube 1 Lb'); "
+                           "replaces the list. '(Modified)' versions match automatically."}
+
+
+def ps_names_value(v) -> str:
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise ToolError("pirate_ship_names must be a list of names")
+    return "\n".join(" ".join(x.split()) for x in v if x.strip())
 
 
 def package_state(pkg):
-    return {**snap(pkg, PACKAGE_FIELDS), "contents": contents_state(pkg.lines.all())}
+    return {**snap(pkg, PACKAGE_FIELDS), "contents": contents_state(pkg.lines.all()),
+            "pirate_ship_names": [n for n in pkg.pirate_ship_names.splitlines() if n.strip()]}
 
 
 @tool("add_package", "Add a package: how an order ships. `contents` is the mailer or box and any packing "
       "material (supplies, usually 1 each); `label_cost` is what a Pirate Ship label usually costs for it; `size` "
       "ranks it (1 = smallest). Then put it on products with update_product (package_id).",
-      {"name": STR, "size": SIZE, "label_cost": NUM, "notes": STR, "contents": CONTENTS}, ["name"], write=True)
+      {"name": STR, "size": SIZE, "label_cost": NUM, "notes": STR, "contents": CONTENTS, "pirate_ship_names": PS_NAMES},
+      ["name"], write=True)
 def add_package(args, key):
     name = args["name"].strip()
     if Package.objects.filter(name__iexact=name).exists():
         raise ToolError(f"A package called {name!r} already exists; use update_package")
     pkg = Package(name=name, size=size_value(args.get("size")), label_cost=dec(args.get("label_cost"), "label_cost"),
-                  notes=args.get("notes") or "")
+                  notes=args.get("notes") or "", pirate_ship_names=ps_names_value(args.get("pirate_ship_names") or []))
     save_checked(pkg)
     for s, q in parse_contents(args.get("contents") or [], "contents"):
         PackageLine.objects.create(package=pkg, supply=s, quantity=q)
@@ -624,14 +639,14 @@ def add_package(args, key):
     return {"package_id": pkg.pk, **after, "cost_now": money(engine.Context().packages[pkg.pk].breakdown.total)}
 
 
-@tool("update_package", "Change a package's name, size, typical label cost or notes. `contents`, when given, "
-      "replaces everything in the package. Pass null to clear size or label_cost.",
-      {"package_id": INT, "name": STR, "size": SIZE, "label_cost": NUM, "notes": STR, "contents": CONTENTS},
-      ["package_id"], write=True)
+@tool("update_package", "Change a package's name, size, typical label cost, notes or Pirate Ship saved-package "
+      "names. `contents`, when given, replaces everything in the package. Pass null to clear size or label_cost.",
+      {"package_id": INT, "name": STR, "size": SIZE, "label_cost": NUM, "notes": STR, "contents": CONTENTS,
+       "pirate_ship_names": PS_NAMES}, ["package_id"], write=True)
 def update_package(args, key):
     pkg = get(Package, args["package_id"], "package")
     fields = [f for f in PACKAGE_FIELDS if f in args]
-    if not fields and "contents" not in args:
+    if not fields and "contents" not in args and "pirate_ship_names" not in args:
         raise ToolError("Nothing to change")
     before = package_state(pkg)
     for f in fields:
@@ -643,6 +658,8 @@ def update_package(args, key):
         else:
             v = (v or "").strip()
         setattr(pkg, f, v)
+    if "pirate_ship_names" in args:
+        pkg.pirate_ship_names = ps_names_value(args["pirate_ship_names"])
     save_checked(pkg)
     if "contents" in args:
         new = parse_contents(args["contents"], "contents")
@@ -691,23 +708,66 @@ def set_order_package(args, key):
             "profit_now": money(o.profit)}
 
 
-@tool("set_photo", "Set a product's or supply's photo from a public https image link (e.g. the maker's product "
-      "photo). The app downloads it, shrinks it to 1600 px and strips camera data. Products without their own "
-      "photo already show their Etsy listing's main photo, so this is mostly for supplies.",
-      {"kind": {"type": "string", "enum": ["product", "supply"]}, "id": INT, "image_url": STR},
-      ["kind", "id", "image_url"], write=True)
+@tool("set_photo", "Set a product's or supply's photo, from a public https image link (e.g. the maker's product "
+      "photo) or from a file (`image_base64`, up to 15 MB; `source` says where it came from). The app shrinks it "
+      "to 1600 px and strips camera data. Products without their own photo already show their Etsy listing's "
+      "main photo, so this is mostly for supplies.",
+      {"kind": {"type": "string", "enum": ["product", "supply"]}, "id": INT, "image_url": STR, "image_base64": STR,
+       "source": STR}, ["kind", "id"], write=True)
 def set_photo(args, key):
     model = Product if args["kind"] == "product" else Supply
     obj = get(model, args["id"], args["kind"])
-    url = args["image_url"].strip()
+    url, data = (args.get("image_url") or "").strip(), args.get("image_base64") or ""
+    if bool(url) == bool(data):
+        raise ToolError("Give either image_url or image_base64")
     before = {"photo": obj.photo.name or None}
     try:
-        photos.set_photo(obj, photos.fetch(url))
+        photos.set_photo(obj, photos.fetch(url) if url else photos.decode_base64(data))
     except photos.PhotoError as e:
         raise ToolError(str(e))
-    after = {"photo": obj.photo.name, "source": url[:300]}
+    after = {"photo": obj.photo.name, "source": (url or args.get("source") or "uploaded file")[:300]}
     log(key, "set_photo", f"{args['kind']}:{obj.pk}", f"Set the photo of {obj.name}", before, after)
     return {"kind": args["kind"], "id": obj.pk, "name": obj.name, "photo": obj.photo.name}
+
+
+def ps_summary_json(s: dict) -> dict:
+    return {**s, "first": s["first"].date().isoformat() if s.get("first") else None,
+            "last": s["last"].date().isoformat() if s.get("last") else None}
+
+
+@tool("pirate_ship_summary", "Imported Pirate Ship labels: how many matched Etsy orders (by tracking number, or by "
+      "name and date), and per Pirate Ship saved package the label count, typical cost and which app package it "
+      "counts as. include_unmatched lists labels not on any order here.",
+      {"include_unmatched": {"type": "boolean"}})
+def pirate_ship_summary(args, key):
+    out = ps_summary_json(pirateship.summary())
+    if args.get("include_unmatched"):
+        out["unmatched_labels"] = [{"tracking": sh.tracking, "date": sh.created.date().isoformat(),
+                                    "saved_package": sh.saved_package, "cost": money(sh.cost), "status": sh.status,
+                                    "source": sh.source} for sh in Shipment.objects.filter(receipt_id=None)[:500]]
+    return out
+
+
+@tool("import_pirate_ship", "Import Pirate Ship's shipment-history export (Reports → View All Shipments → Export), "
+      "CSV or XLSX, as base64. Labels are matched to Etsy orders; their real cost replaces the label estimate. "
+      "Re-importing updates labels already here. Names, emails and addresses aren't kept.",
+      {"file_base64": STR, "filename": STR}, ["file_base64"], write=True)
+def import_pirate_ship(args, key):
+    import base64
+    import binascii
+    try:
+        content = base64.b64decode(args["file_base64"], validate=True)
+    except (binascii.Error, ValueError):
+        raise ToolError("file_base64 isn't valid base64")
+    try:
+        rep = pirateship.import_file(content, args.get("filename") or "")
+    except pirateship.PirateShipError as e:
+        raise ToolError(str(e))
+    rep = ps_summary_json(rep)
+    log(key, "import_pirate_ship", "pirate_ship", f"Imported {rep['rows']} Pirate Ship labels ({rep['new']} new)",
+        None, {k: rep[k] for k in ("rows", "new", "updated", "matched_by_tracking", "matched_by_name_and_date",
+                                   "unmatched")})
+    return rep
 
 
 # ---------------------------------------------------------------- dispatch

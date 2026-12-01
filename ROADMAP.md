@@ -39,15 +39,19 @@
   - connector: add/update packages, set the order kit, pick an order's package, set a product or
     supply photo from a public https link (private and home-network addresses refused)
 
+- **v0.5.0 (2026-11-30), Pirate Ship labels:**
+  - import the shipment-history export (CSV/XLSX) on a new Pirate Ship page or through the
+    connector; the export has no order number, so labels match by tracking number (from Etsy's
+    receipt shipments), else by a one-way name key + date (order up to 30 days before the label)
+  - matched labels' real cost replaces the label estimate; refunded labels don't count
+  - packages list the Pirate Ship saved-package names they stand for; a matched label sets the
+    order's package (owner's per-order pick still wins)
+  - connector: import_pirate_ship, pirate_ship_summary, package names, labels on get_order,
+    set_photo from an uploaded file; tools/mcp-call.py for calling new tools from a shell
+
 ## Next
 
-- [ ] **Pirate Ship labels.** Pirate Ship has no API. Import its shipment-history export
-      (Reports → View All Shipments, CSV/XLSX; turn on Order ID, tracking, service, cost, weight
-      and dimensions if offered) and match by Etsy order number, falling back to tracking number.
-      This replaces the label estimate with the real cost, including later USPS adjustments, and,
-      if dimensions are in the export, sets each order's package automatically. Keep only order
-      number, tracking, service, package, weight and cost; drop names and addresses. The
-      Transactions (billing) export is NOT enough: it only has "<buyer>: 1 Label Batch" and an amount.
+- [ ] **Pirate Ship refreshes.** Re-import monthly; USPS adjustments show up as changed costs.
 - [ ] **Multi-item quotes.** A calculator for any mix of items in one order.
 - [ ] **Monthly view.** Profit by month and by product from real orders, minus the shop costs
       that aren't tied to one order: Etsy Ads (`prolist`, $111.73 in the first 90 days of ledger)

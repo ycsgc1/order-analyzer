@@ -48,10 +48,15 @@ Share & Save switches for the Products numbers.
   - Each item's unit cost × quantity. An item is matched by your link, or automatically when a
     product has its Etsy listing ID and either one variant or a variant named like the Etsy option.
   - The order kit, once per order.
-  - Packaging and a label estimate. A one-item order uses its product's (or size's) package; an
-    order with several items uses the **largest** of their packages (by size rank, then cost). Pick
-    a different package for any single order on its page. Actual Pirate Ship label costs come
-    later (roadmap).
+  - Packaging and the shipping label. The package is, in order: the one you picked for that order;
+    the one its Pirate Ship label's saved package maps to; or the **largest** of its items'
+    packages (by size rank, then cost). The label is the **actual Pirate Ship cost** when a label
+    is matched to the order (refunded labels don't count), otherwise the package's typical label
+    cost.
+- **Pirate Ship:** import the shipment-history export (Reports → View All Shipments → Export,
+  CSV or XLSX) on the Pirate Ship page. Labels match orders by tracking number (Pirate Ship sends
+  it to Etsy), else by recipient and date. Names, emails and addresses aren't kept; only a one-way
+  key of the name, for matching. Re-import any time; matching re-runs after every sync.
 - **Photos:** products, order items and unlinked listings show the Etsy listing's main photo
   (pulled by the sync for active, sold-out, expired and inactive listings) unless you upload your
   own.
@@ -61,8 +66,10 @@ Share & Save switches for the Products numbers.
 Claude Code can read the app and make logged edits through an MCP connector at `/mcp`.
 
 - **Can do:** add supplies and purchases, fill in recipes, set prices and variants, update product
-  details, link Etsy listings, set up packages and the order kit, pick an order's package, set a
-  product or supply photo from a public https link, and start a sync.
+  details, link Etsy listings, set up packages (with their Pirate Ship saved-package names) and the
+  order kit, pick an order's package, import Pirate Ship labels, set a product or supply photo
+  (public https link or an uploaded file), and start a sync. `tools/mcp-call.py` calls the
+  connector from a shell (handy right after an update, before Claude Code reloads its tools).
 - **Can't do:** delete anything, change the fee settings or the sale %, or touch the Etsy
   connection. Photo links must be public https sites; private and home-network addresses are
   refused.

@@ -248,6 +248,13 @@ def run(client: Client | None = None, trigger="schedule") -> SyncRun:
             except EtsyError as e:
                 notes.append(f"{state.replace('_', ' ').capitalize()} listings not pulled: {e}")
 
+        # 5. Pirate Ship labels imported earlier may belong to orders this run just pulled
+        try:
+            from . import pirateship
+            pirateship.match_all()
+        except Exception as e:      # never let label matching stop a sync
+            notes.append(f"Pirate Ship labels not re-matched: {e!r}")
+
         conn.receipts_synced_to = now
         conn.save(update_fields=["receipts_synced_to", "ledger_synced_to"])
         result.ok = True
