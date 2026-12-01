@@ -1,0 +1,567 @@
+"""The tools Claude gets through the connector.
+
+Read tools reuse the app's own calculations, so Claude sees the same numbers as the pages.
+Edit tools (write=True) go through the same model checks as the forms, run in a transaction, and
+log a Change with the values before and after. By the owner's choice (2026-11-30) there are no
+deletes, and nothing touches fee settings, the sale %, packaging/kit or the Etsy connection.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from typing import Callable
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Count, Max, Sum
+
+from costing import calc, engine
+from costing.models import KitLine, Package, Product, Purchase, RecipeCell, RecipeRow, ShopSettings, Supply, Variant
+from orders import analysis
+from orders.models import EtsyConnection, ItemLink, LedgerEntry, Listing, Receipt, ReceiptItem, SyncRun
+
+from .models import Change
+
+
+class ToolError(Exception):
+    """A problem to report back to Claude (bad id, invalid value…). Nothing was changed."""
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    schema: dict
+    fn: Callable
+    write: bool = False
+
+
+TOOLS: dict[str, Tool] = {}
+
+
+def tool(name, description, properties=None, required=(), write=False):
+    def deco(fn):
+        TOOLS[name] = Tool(name, description, {"type": "object", "properties": properties or {},
+                                               "required": list(required), "additionalProperties": False},
+                           fn, write)
+        return fn
+    return deco
+
+
+# ---------------------------------------------------------------- helpers
+NUM = {"type": ["number", "string", "null"]}
+INT = {"type": "integer"}
+STR = {"type": "string"}
+
+
+def dec(value, label, minimum=Decimal("0"), positive=False) -> Decimal | None:
+    if value is None or value == "":
+        return None
+    try:
+        d = Decimal(str(value).replace("$", "").replace(",", "").strip())
+    except InvalidOperation:
+        raise ToolError(f"{label}: {value!r} isn't a number")
+    if not d.is_finite() or (minimum is not None and d < minimum):
+        raise ToolError(f"{label} can't be negative")
+    if positive and d <= 0:
+        raise ToolError(f"{label} has to be more than 0")
+    return d
+
+
+def get(source, pk, label):
+    """`source` is a model, a queryset or a related manager."""
+    qs = source.objects.all() if isinstance(source, type) else source
+    try:
+        return qs.get(pk=int(pk))
+    except (qs.model.DoesNotExist, TypeError, ValueError):
+        raise ToolError(f"No {label} with id {pk!r}")
+
+
+def money(v):
+    return None if v is None else str(calc.cents(Decimal(v)))
+
+
+def lines(bd: calc.Breakdown | None):
+    if bd is None:
+        return None
+    return {"profit": money(bd.total), "margin": None if bd.margin is None else f"{bd.margin * 100:.1f}%",
+            "lines": [{"label": ln.label, "amount": money(ln.amount), "detail": ln.detail} for ln in bd.lines],
+            "missing": bd.warnings}
+
+
+def snap(obj, fields):
+    out = {}
+    for f in fields:
+        v = getattr(obj, f)
+        out[f] = v if v is None or isinstance(v, (bool, int, str)) else str(v)
+    return out
+
+
+def save_checked(obj, exclude=()):
+    try:
+        obj.full_clean(exclude=list(exclude))
+    except ValidationError as e:
+        raise ToolError("; ".join(f"{k}: {' '.join(v)}" for k, v in e.message_dict.items()))
+    obj.save()
+
+
+def log(key, tool_name, target, summary, before=None, after=None):
+    Change.objects.create(key=key, tool=tool_name, target=target, summary=summary, before=before, after=after)
+
+
+def variant_row(r: engine.VariantResult):
+    return {"product_id": r.product.pk, "product": r.product.name, "variant_id": r.variant.pk,
+            "variant": r.variant.name, "listing_id": r.product.listing_id, "price": money(r.price),
+            "sale_pct": str(r.sale_pct), "sale_price": money(r.sale_price),
+            "unit_cost": None if "no recipe" in r.flags else money(r.cost.total),
+            "item_profit_at_sale": money(r.item_sale.profit) if r.item_sale else None,
+            "item_margin_at_sale": lines(r.item_sale)["margin"] if r.item_sale else None,
+            "one_item_order_profit_at_sale": money(r.order_sale.profit) if r.order_sale else None,
+            "missing": r.flags}
+
+
+def order_row(o: analysis.OrderResult):
+    rc = o.receipt
+    return {"receipt_id": rc.receipt_id, "date": rc.created.date().isoformat(), "buyer": rc.buyer_name,
+            "status": rc.status, "items": [{"title": ir.item.title, "quantity": ir.item.quantity,
+                                            "variations": ir.item.variation_text,
+                                            "costed_as": str(ir.variant) if ir.variant else None} for ir in o.items],
+            "revenue": money(o.revenue), "etsy_fees": money(o.fees), "profit": money(o.profit),
+            "margin": None if o.margin is None else f"{o.margin * 100:.1f}%", "notes": o.flags}
+
+
+def unlinked():
+    an = analysis.Analyzer()
+    pending = {}
+    for it in ReceiptItem.objects.order_by("-receipt__created"):
+        if it.listing_id and an.match(it)[0] is None:
+            e = pending.setdefault(it.listing_id, {"listing_id": it.listing_id, "title": it.title, "sold": 0,
+                                                    "variation_values": Counter()})
+            e["sold"] += it.quantity
+            e["variation_values"].update(it.pairs)
+    out = sorted(pending.values(), key=lambda e: -e["sold"])
+    for e in out:
+        e["variation_values"] = [p for p, _ in e["variation_values"].most_common(15)]
+    return out
+
+
+# ================================================================ read tools
+@tool("overview", "Start here. The shop sale and switches, how many product variants are fully costed and what's "
+      "missing, supplies without a purchase price, the order kit, packages, and the Etsy sync status.")
+def overview(args, key):
+    ctx = engine.Context()
+    results = ctx.all_results()
+    conn = EtsyConnection.load()
+    last = SyncRun.objects.first()
+    return {
+        "shop_sale_pct": str(ctx.settings.sale_pct), "offsite_ads_on": ctx.settings.offsite_ads_on,
+        "share_save_on": ctx.settings.share_save_on,
+        "products": Product.objects.filter(active=True).count(), "variants": len(results),
+        "variants_fully_costed": sum(1 for r in results if not r.flags),
+        "missing_counts": dict(Counter(f for r in results for f in r.flags)),
+        "supplies_without_purchase": [s.name for sid, s in ctx.supplies.items() if ctx.supply_cost[sid] is None],
+        "order_kit_cost": money(ctx.kit.total),
+        "packages": [{"package_id": p.pk, "name": p.name, "packaging_cost": money(p.breakdown.total),
+                      "label_cost": money(p.label_cost)} for p in ctx.packages.values()],
+        "etsy": {"connected": conn.connected, "shop": conn.shop_name, "orders_pulled": Receipt.objects.count(),
+                 "last_sync": None if not last else {"started": last.started.isoformat(), "ok": last.ok,
+                                                     "message": last.message}},
+        "unlinked_listings": len(unlinked()),
+    }
+
+
+@tool("list_products", "Every product variant with price, sale price, unit cost, item profit and margin at the "
+      "sale price, one-item-order profit, and what's still missing.",
+      {"include_hidden": {"type": "boolean", "description": "Also list products hidden from the table"}})
+def list_products(args, key):
+    return [variant_row(r) for r in engine.Context().all_results(include_inactive=bool(args.get("include_hidden")))]
+
+
+@tool("get_product", "One product in full: details, variants, the recipe grid (amount for all variants plus "
+      "per-variant overrides), and each variant's unit-cost, item-profit and one-item-order breakdowns at the "
+      "sale and regular price.", {"product_id": INT}, ["product_id"])
+def get_product(args, key):
+    p = get(Product.objects.prefetch_related("variants", "rows__cells", "rows__supply"), args["product_id"], "product")
+    ctx = engine.Context()
+    variants = list(p.variants.all())
+    out = snap(p, ["name", "listing_id", "category", "shipping_charged", "package_id", "sale_pct_override",
+                   "active", "notes"])
+    out["product_id"] = p.pk
+    out["package"] = p.package.name if p.package else None
+    out["variants"] = [{"variant_id": v.pk, **snap(v, ["name", "price", "units_per_plate", "print_hours_per_plate",
+                                                         "labour_minutes", "package_id", "sort"])} for v in variants]
+    out["recipe"] = [{"supply_id": row.supply_id, "supply": row.supply.name, "unit": row.supply.unit,
+                      "per_plate": row.per_plate, "all_variants": str(row.base_qty) if row.base_qty is not None else None,
+                      "per_variant": {str(c.variant_id): str(c.quantity) for c in row.cells.all()}}
+                     for row in p.rows.all()]
+    out["results"] = []
+    for v in variants:
+        r = ctx.evaluate(p, v)
+        out["results"].append({"variant_id": v.pk, "variant": v.name, "unit_cost": lines(r.cost),
+                               "item_at_sale": lines(r.item_sale), "item_at_regular": lines(r.item_regular),
+                               "one_item_order_at_sale": lines(r.order_sale),
+                               "one_item_order_at_regular": lines(r.order_regular), "missing": r.flags})
+    return out
+
+
+@tool("list_supplies", "Every supply with its unit, current cost per unit (from the newest purchase), the newest "
+      "purchase, and how many recipes/packages/kit lines use it.")
+def list_supplies(args, key):
+    ctx = engine.Context()
+    used = {s.pk: s for s in Supply.objects.annotate(r=Count("recipe_rows", distinct=True),
+                                                       pl=Count("package_lines", distinct=True),
+                                                       k=Count("kit_lines", distinct=True))}
+    out = []
+    for sid, s in ctx.supplies.items():
+        last = ctx.latest.get(sid)
+        u = used[sid]
+        out.append({"supply_id": sid, "name": s.name, "category": s.category, "unit": s.unit,
+                    "cost_per_unit": None if ctx.supply_cost[sid] is None else str(ctx.supply_cost[sid].quantize(Decimal("0.0001"))),
+                    "newest_purchase": None if not last else {"date": last.date.isoformat(), "vendor": last.vendor,
+                                                              "quantity": str(last.quantity), "total_paid": str(last.total_paid)},
+                    "used_in": {"recipes": u.r, "packages": u.pl, "order_kit": u.k}})
+    return out
+
+
+@tool("get_supply", "One supply with its full purchase history and every product, package and kit line using it.",
+      {"supply_id": INT}, ["supply_id"])
+def get_supply(args, key):
+    s = get(Supply, args["supply_id"], "supply")
+    return {"supply_id": s.pk, **snap(s, ["name", "category", "unit", "notes"]),
+            "purchases": [{"purchase_id": p.pk, "date": p.date.isoformat(), "vendor": p.vendor,
+                           "quantity": str(p.quantity), "total_paid": str(p.total_paid),
+                           "cost_per_unit": str(p.unit_cost.quantize(Decimal("0.0001"))), "notes": p.notes}
+                          for p in s.purchases.all()],
+            "used_in_products": list(Product.objects.filter(rows__supply=s).distinct().values("id", "name")),
+            "used_in_packages": list(Package.objects.filter(lines__supply=s).distinct().values("id", "name")),
+            "in_order_kit": s.kit_lines.exists()}
+
+
+@tool("get_packaging", "The order kit (once per order) and every package (mailer/box + packing material + typical "
+      "label cost), with costs. Read-only: the owner edits packaging in the app.")
+def get_packaging(args, key):
+    ctx = engine.Context()
+    return {"order_kit": {"cost": money(ctx.kit.total), "lines": lines(ctx.kit)["lines"],
+                          "items": [{"supply_id": k.supply_id, "supply": k.supply.name, "quantity": str(k.quantity)}
+                                    for k in KitLine.objects.select_related("supply")]},
+            "packages": [{"package_id": p.pk, "name": p.name, "label_cost": money(p.label_cost),
+                          "packaging_cost": money(p.breakdown.total), "lines": lines(p.breakdown)["lines"]}
+                         for p in ctx.packages.values()]}
+
+
+@tool("list_orders", "Etsy orders with revenue, Etsy fees, profit, margin and notes (e.g. fees estimated, item "
+      "not linked). Newest first.",
+      {"month": {"type": "string", "description": "YYYY-MM; omit for the newest orders"},
+       "limit": {"type": "integer", "description": "default 50, max 500"}})
+def list_orders(args, key):
+    qs = analysis.receipts_qs()
+    if args.get("month"):
+        try:
+            y, m = (int(x) for x in args["month"].split("-"))
+            start = date(y, m, 1)
+        except ValueError:
+            raise ToolError("month must look like 2026-11")
+        qs = qs.filter(created__date__gte=start, created__date__lt=date(y + (m == 12), m % 12 + 1, 1))
+    limit = max(1, min(int(args.get("limit") or 50), 500))
+    results = analysis.Analyzer().orders(qs[:limit])
+    total_rev = sum((o.revenue for o in results), Decimal("0"))
+    total_profit = sum((o.profit for o in results), Decimal("0"))
+    return {"count": len(results), "revenue": money(total_rev), "profit": money(total_profit),
+            "orders": [order_row(o) for o in results]}
+
+
+@tool("get_order", "One Etsy order in full: the profit breakdown (actual vs estimated fees), each item and the "
+      "variant it's costed as, payments and ledger entries.", {"receipt_id": INT}, ["receipt_id"])
+def get_order(args, key):
+    rc = get(analysis.receipts_qs(), args["receipt_id"], "order")
+    o = analysis.Analyzer().order(rc)
+    return {**order_row(o), "breakdown": lines(o.breakdown),
+            "items_detail": [{"transaction_id": ir.item.transaction_id, "listing_id": ir.item.listing_id,
+                              "title": ir.item.title, "price": money(ir.item.price), "quantity": ir.item.quantity,
+                              "variation_values": ir.item.pairs, "costed_as_variant_id": ir.variant.pk if ir.variant else None,
+                              "match": ir.how or None, "unit_cost": money(ir.unit_cost)} for ir in o.items],
+            "payments": [snap(p, ["payment_id", "status", "amount_gross", "amount_fees", "amount_net",
+                                  "adjusted_gross", "adjusted_fees", "adjusted_net"]) for p in rc.payments.all()],
+            "ledger": [{"entry_id": e.entry_id, "date": e.created.date().isoformat(), "type": e.ledger_type,
+                        "description": e.description, "amount": money(e.amount), "reference": f"{e.reference_type} {e.reference_id}"}
+                       for e in rc.ledger.all()]}
+
+
+@tool("list_unlinked_items", "Etsy listings whose order items aren't matched to a costed product variant yet, "
+      "with how many sold and the variation values seen (use these as the `match` in link_listing).")
+def list_unlinked_items(args, key):
+    titles = dict(Listing.objects.values_list("listing_id", "title"))
+    out = unlinked()
+    for e in out:
+        e["current_listing_title"] = titles.get(e["listing_id"])
+    return out
+
+
+@tool("etsy_status", "The Etsy connection, sync settings, the last syncs, and a summary of the payment-ledger "
+      "entry types (for checking which ledger types are fees and whether they tie to orders).")
+def etsy_status(args, key):
+    conn = EtsyConnection.load()
+    return {"connected": conn.connected, "shop": conn.shop_name, "shop_id": conn.shop_id,
+            "pull_since": conn.pull_since.isoformat() if conn.pull_since else None,
+            "sync_every_minutes": conn.sync_every_minutes, "sync_requested": conn.sync_requested,
+            "orders_pulled": Receipt.objects.count(),
+            "recent_syncs": [{"started": r.started.isoformat(), "ok": r.ok, "trigger": r.trigger,
+                              "orders": r.receipts, "payments": r.payments, "ledger": r.ledger,
+                              "listings": r.listings, "message": r.message} for r in SyncRun.objects.all()[:8]],
+            "ledger_types": [{"ledger_type": t["ledger_type"], "reference_type": t["reference_type"],
+                              "entries": t["n"], "tied_to_orders": t["tied"], "total": money(t["total"])}
+                             for t in LedgerEntry.objects.values("ledger_type", "reference_type")
+                             .annotate(n=Count("pk"), tied=Count("receipt"), total=Sum("amount")).order_by("-n")[:40]]}
+
+
+@tool("get_settings", "Etsy fee rates and the optional cost rates (filament waste, electricity, labour). "
+      "Read-only: the owner changes these in the app.")
+def get_settings(args, key):
+    s = ShopSettings.load()
+    return {f.name: (None if getattr(s, f.name) is None else str(getattr(s, f.name)))
+            for f in ShopSettings._meta.concrete_fields if f.name != "id"}
+
+
+@tool("list_changes", "The latest edits made through this connector, newest first, with before/after values.",
+      {"limit": {"type": "integer", "description": "default 20"}})
+def list_changes(args, key):
+    n = max(1, min(int(args.get("limit") or 20), 200))
+    return [{"at": c.at.isoformat(), "tool": c.tool, "target": c.target, "summary": c.summary,
+             "before": c.before, "after": c.after} for c in Change.objects.all()[:n]]
+
+
+# ================================================================ edit tools
+CATEGORIES = [c for c, _ in Supply.CATEGORIES]
+
+
+@tool("add_supply", "Add a supply (something bought to make or ship products). `unit` is what it's counted in "
+      "(g, pair, each…); purchases and recipes use that unit. Then record a purchase with add_purchase.",
+      {"name": STR, "unit": STR, "category": {"type": "string", "enum": CATEGORIES}, "notes": STR},
+      ["name", "unit"], write=True)
+def add_supply(args, key):
+    name = args["name"].strip()
+    if Supply.objects.filter(name__iexact=name).exists():
+        raise ToolError(f"A supply called {name!r} already exists. Use update_supply or add_purchase instead.")
+    s = Supply(name=name, unit=args["unit"].strip(), category=args.get("category") or "other", notes=args.get("notes") or "")
+    save_checked(s, exclude=["photo"])
+    log(key, "add_supply", f"supply:{s.pk}", f"Added supply {s.name} ({s.unit})", None,
+        snap(s, ["name", "unit", "category", "notes"]))
+    return {"supply_id": s.pk, "name": s.name, "unit": s.unit}
+
+
+@tool("update_supply", "Change a supply's name, category, unit or notes. Careful with unit: recipes and purchases "
+      "keep their numbers, so changing g to kg changes their meaning.",
+      {"supply_id": INT, "name": STR, "unit": STR, "category": {"type": "string", "enum": CATEGORIES}, "notes": STR},
+      ["supply_id"], write=True)
+def update_supply(args, key):
+    s = get(Supply, args["supply_id"], "supply")
+    fields = [f for f in ("name", "unit", "category", "notes") if f in args]
+    if not fields:
+        raise ToolError("Nothing to change")
+    before = snap(s, fields)
+    for f in fields:
+        setattr(s, f, (args[f] or "").strip())
+    save_checked(s, exclude=["photo"])
+    log(key, "update_supply", f"supply:{s.pk}", f"Updated supply {s.name}", before, snap(s, fields))
+    return {"supply_id": s.pk, **snap(s, ["name", "unit", "category", "notes"])}
+
+
+@tool("add_purchase", "Record buying a supply. `quantity` is in the supply's unit (a 1 kg spool is 1000 for a "
+      "supply counted in g); `total_paid` includes tax and shipping. The newest purchase sets the cost per unit.",
+      {"supply_id": INT, "quantity": NUM, "total_paid": NUM, "date": {"type": "string", "description": "YYYY-MM-DD; default today"},
+       "vendor": STR, "notes": STR}, ["supply_id", "quantity", "total_paid"], write=True)
+def add_purchase(args, key):
+    s = get(Supply, args["supply_id"], "supply")
+    try:
+        when = date.fromisoformat(args["date"]) if args.get("date") else date.today()
+    except ValueError:
+        raise ToolError("date must look like 2026-11-30")
+    p = Purchase(supply=s, date=when, vendor=args.get("vendor") or "", notes=args.get("notes") or "",
+                 quantity=dec(args["quantity"], "quantity", positive=True),
+                 total_paid=dec(args["total_paid"], "total_paid"))
+    if p.total_paid is None:
+        raise ToolError("total_paid is needed")
+    save_checked(p)
+    after = {"date": when.isoformat(), "vendor": p.vendor, "quantity": str(p.quantity), "total_paid": str(p.total_paid),
+             "cost_per_unit": str(p.unit_cost.quantize(Decimal("0.0001")))}
+    log(key, "add_purchase", f"supply:{s.pk}", f"Purchase of {s.name}: {p.quantity} {s.unit} for ${p.total_paid}", None, after)
+    return {"purchase_id": p.pk, "supply": s.name, **after}
+
+
+@tool("add_product", "Add a product. It starts with one variant called Standard; add sizes with set_variant.",
+      {"name": STR, "category": STR, "listing_id": {"type": ["integer", "null"]}}, ["name"], write=True)
+def add_product(args, key):
+    name = args["name"].strip()
+    if Product.objects.filter(name__iexact=name).exists():
+        raise ToolError(f"A product called {name!r} already exists")
+    p = Product(name=name, category=args.get("category") or "", listing_id=args.get("listing_id"))
+    save_checked(p, exclude=["photo", "package"])
+    v = Variant.objects.create(product=p, name="Standard")
+    log(key, "add_product", f"product:{p.pk}", f"Added product {p.name}", None, snap(p, ["name", "category", "listing_id"]))
+    return {"product_id": p.pk, "variant_id": v.pk}
+
+
+PRODUCT_FIELDS = ["name", "listing_id", "category", "shipping_charged", "package_id", "active", "notes"]
+
+
+@tool("update_product", "Change a product's details: name, Etsy listing ID, category, shipping charged to the "
+      "buyer, which package it ships in, whether it's shown (active), notes. Pass null to clear a value.",
+      {"product_id": INT, "name": STR, "listing_id": {"type": ["integer", "null"]}, "category": STR,
+       "shipping_charged": NUM, "package_id": {"type": ["integer", "null"]}, "active": {"type": "boolean"}, "notes": STR},
+      ["product_id"], write=True)
+def update_product(args, key):
+    p = get(Product, args["product_id"], "product")
+    fields = [f for f in PRODUCT_FIELDS if f in args]
+    if not fields:
+        raise ToolError("Nothing to change")
+    before = snap(p, fields)
+    for f in fields:
+        v = args[f]
+        if f == "shipping_charged":
+            v = dec(v, "shipping_charged")
+        elif f == "package_id" and v is not None:
+            v = get(Package, v, "package").pk
+        elif f in ("name", "category", "notes"):
+            v = (v or "").strip()
+        setattr(p, f, v)
+    save_checked(p, exclude=["photo"])
+    log(key, "update_product", f"product:{p.pk}", f"Updated {p.name}: {', '.join(fields)}", before, snap(p, fields))
+    return {"product_id": p.pk, **snap(p, PRODUCT_FIELDS)}
+
+
+VARIANT_FIELDS = ["name", "price", "units_per_plate", "print_hours_per_plate", "labour_minutes", "package_id", "sort"]
+
+
+@tool("set_variant", "Create a variant (omit variant_id; name required) or change one. Only make variants for "
+      "options that change cost or price (sizes), not colours. price is the regular price; units_per_plate is how "
+      "many print on one plate. Pass null to clear a value.",
+      {"product_id": INT, "variant_id": INT, "name": STR, "price": NUM, "units_per_plate": INT,
+       "print_hours_per_plate": NUM, "labour_minutes": NUM, "package_id": {"type": ["integer", "null"]}, "sort": INT},
+      ["product_id"], write=True)
+def set_variant(args, key):
+    p = get(Product, args["product_id"], "product")
+    if args.get("variant_id"):
+        v = get(p.variants, args["variant_id"], f"variant of {p.name}")
+        before = snap(v, VARIANT_FIELDS)
+    else:
+        if not (args.get("name") or "").strip():
+            raise ToolError("A new variant needs a name")
+        if p.variants.filter(name__iexact=args["name"].strip()).exists():
+            raise ToolError(f"{p.name} already has a variant called {args['name']!r}; pass its variant_id to change it")
+        v = Variant(product=p, sort=(p.variants.aggregate(m=Max("sort"))["m"] or 0) + 1)
+        before = None
+    for f in VARIANT_FIELDS:
+        if f not in args:
+            continue
+        val = args[f]
+        if f in ("price", "print_hours_per_plate", "labour_minutes"):
+            val = dec(val, f)
+        elif f == "units_per_plate":
+            if val is None or int(val) < 1:
+                raise ToolError("units_per_plate must be at least 1")
+            val = int(val)
+        elif f == "package_id" and val is not None:
+            val = get(Package, val, "package").pk
+        elif f == "name":
+            val = (val or "").strip() or v.name
+        elif f == "sort":
+            val = int(val)
+        setattr(v, f, val)
+    save_checked(v)
+    verb = "Updated" if before else "Added"
+    log(key, "set_variant", f"variant:{v.pk}", f"{verb} {p.name} · {v.name}", before, snap(v, VARIANT_FIELDS))
+    return {"product_id": p.pk, "variant_id": v.pk, **snap(v, VARIANT_FIELDS)}
+
+
+@tool("set_recipe", "Set how much of one supply goes into one item of a product, in the supply's unit. "
+      "`all_variants` applies to every variant unless a variant has its own amount in `per_variant` "
+      "({variant_id: amount}; null removes that override, 0 leaves the supply out of that variant). "
+      "Set per_plate=true when amounts are for a whole print plate (divided by the variant's units_per_plate). "
+      "For a single-variant product just use all_variants.",
+      {"product_id": INT, "supply_id": INT, "all_variants": NUM, "per_plate": {"type": "boolean"},
+       "per_variant": {"type": "object", "additionalProperties": NUM}}, ["product_id", "supply_id"], write=True)
+def set_recipe(args, key):
+    p = get(Product, args["product_id"], "product")
+    s = get(Supply, args["supply_id"], "supply")
+    variants = {str(v.pk): v for v in p.variants.all()}
+    row = RecipeRow.objects.filter(product=p, supply=s).first()
+
+    def state(r):
+        if r is None:
+            return None
+        return {"all_variants": None if r.base_qty is None else str(r.base_qty), "per_plate": r.per_plate,
+                "per_variant": {str(c.variant_id): str(c.quantity) for c in r.cells.all()}}
+    before = state(row)
+    if row is None:
+        row = RecipeRow(product=p, supply=s, sort=(p.rows.aggregate(m=Max("sort"))["m"] or 0) + 1)
+    if "all_variants" in args:
+        row.base_qty = dec(args["all_variants"], "all_variants")
+    if "per_plate" in args:
+        row.per_plate = bool(args["per_plate"])
+    row.save()
+    for vid, amount in (args.get("per_variant") or {}).items():
+        if str(vid) not in variants:
+            raise ToolError(f"{vid} isn't a variant of {p.name}. Its variants: "
+                            + ", ".join(f"{k} = {v.name}" for k, v in variants.items()))
+        if len(variants) == 1:          # one variant: its amount is the base amount
+            row.base_qty = dec(amount, "amount")
+            row.save()
+            continue
+        qty = dec(amount, f"amount for {variants[str(vid)].name}")
+        if qty is None:
+            RecipeCell.objects.filter(row=row, variant_id=int(vid)).delete()
+        else:
+            RecipeCell.objects.update_or_create(row=row, variant_id=int(vid), defaults={"quantity": qty})
+    after = state(row)
+    log(key, "set_recipe", f"product:{p.pk} supply:{s.pk}", f"Recipe for {p.name}: {s.name}", before, after)
+    ctx = engine.Context()
+    prod = Product.objects.prefetch_related("rows__cells").get(pk=p.pk)
+    return {"recipe_row": after, "unit_costs_now": {v.name: money(ctx.evaluate(prod, v).cost.total) for v in prod.variants.all()}}
+
+
+@tool("link_listing", "Tell the app which costed variant an Etsy listing's order items are. `match` is one "
+      "variation value exactly as list_unlinked_items shows it (e.g. 'Size: 9 figs'), or omit it to link every "
+      "item from the listing. Every past and future order from that listing then uses the variant's cost.",
+      {"listing_id": INT, "variant_id": INT, "match": STR}, ["listing_id", "variant_id"], write=True)
+def link_listing(args, key):
+    v = get(Variant.objects.select_related("product"), args["variant_id"], "variant")
+    match = (args.get("match") or "").strip()
+    old = ItemLink.objects.filter(listing_id=int(args["listing_id"]), match=match).select_related("variant__product").first()
+    before = {"variant": str(old.variant)} if old else None
+    ItemLink.objects.update_or_create(listing_id=int(args["listing_id"]), match=match, defaults={"variant": v})
+    scope = f"items with {match!r}" if match else "every item"
+    log(key, "link_listing", f"listing:{args['listing_id']}", f"Linked {scope} of listing {args['listing_id']} to {v}",
+        before, {"variant": str(v), "match": match})
+    return {"linked": f"{scope} of listing {args['listing_id']}", "costed_as": str(v)}
+
+
+@tool("request_sync", "Ask the sync service to pull from Etsy now. It starts within a minute; check etsy_status.",
+      write=True)
+def request_sync(args, key):
+    conn = EtsyConnection.load()
+    if not conn.connected:
+        raise ToolError("Etsy isn't connected yet; the owner connects it on the Etsy page")
+    EtsyConnection.objects.filter(pk=conn.pk).update(sync_requested=True)
+    log(key, "request_sync", "etsy", "Requested an Etsy sync")
+    return {"requested": True}
+
+
+# ---------------------------------------------------------------- dispatch
+def call(name: str, args: dict, key) -> dict:
+    t = TOOLS.get(name)
+    if t is None:
+        raise ToolError(f"Unknown tool {name!r}")
+    if not isinstance(args, dict):
+        raise ToolError("arguments must be an object")
+    unknown = set(args) - set(t.schema["properties"])
+    if unknown:
+        raise ToolError(f"Unknown argument(s): {', '.join(sorted(unknown))}")
+    missing = [r for r in t.schema["required"] if args.get(r) in (None, "")]
+    if missing:
+        raise ToolError(f"Missing: {', '.join(missing)}")
+    if t.write:
+        with transaction.atomic():
+            return t.fn(args, key)
+    return t.fn(args, key)

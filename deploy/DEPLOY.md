@@ -79,6 +79,14 @@ Copy what `links.sabelmore.com` does.
 
 Tokens refresh on their own. If the app sits unused for 90 days, click Connect again.
 
+## 7. Claude connector (optional)
+
+1. In the app, open **Claude** and click **Create key**. Copy the line it shows (only once).
+2. Add that line to `AI-Sandbox/_secrets/llc-books/tokens.env`.
+3. Start a new Claude Code session in the `3D Mountables` folder and approve the
+   **order-analyzer** MCP server. `3D Mountables/.mcp.json` already points at
+   `http://100.72.86.71:30230/mcp`.
+
 ## Updating
 
 Tag a release (`git tag v0.2.1 && git push --tags`). GitHub Actions tests it and publishes

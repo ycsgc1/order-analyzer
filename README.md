@@ -23,6 +23,7 @@ sabelmore-core as a TrueNAS custom app at **https://orders.sabelmore.com**, behi
 | **Etsy** | Connect, sync, link listings to products, and check what Etsy's ledger sends. |
 | **Settings** | Etsy fee rates; optional filament waste, electricity and labour. Blank optional costs are left out. |
 | **Backup** | Export everything as one zip (JSON + CSVs + photos), or import one. |
+| **Claude** | Keys for the Claude connector, and a log of every change Claude made through it. |
 
 The **sale bar** at the top of every page sets the shop-wide sale % and the Offsite Ads and
 Share & Save switches for the Products numbers.
@@ -42,6 +43,29 @@ Share & Save switches for the Products numbers.
   - The order kit, once per order.
   - Packaging and a label estimate from the costliest package among the items. Actual Pirate
     Ship label costs come later (roadmap).
+
+## Claude connector (MCP)
+
+Claude Code can read the app and make logged edits through an MCP connector at `/mcp`.
+
+- **Can do:** add supplies and purchases, fill in recipes, set prices and variants, update product
+  details, link Etsy listings, and start a sync.
+- **Can't do:** delete anything, change the fee settings or the sale %, edit packaging or the
+  order kit, or touch the Etsy connection.
+- **Log:** every edit shows on the **Claude** page with its before and after values.
+
+**Setup:**
+1. On the Claude page, create a key.
+2. Add it to `AI-Sandbox/_secrets/llc-books/tokens.env` as `ORDER_ANALYZER_MCP_KEY=oa_…`.
+3. Start a Claude Code session in the `3D Mountables` folder and approve the **order-analyzer**
+   server.
+
+How it connects:
+- `3D Mountables/.mcp.json` points Claude Code at `http://100.72.86.71:30230/mcp`. That's the
+  NAS over Tailscale, because Authentik on the public domain blocks keys.
+- [`tools/mcp-headers.sh`](tools/mcp-headers.sh) reads the key at connect time, so it's never
+  stored in a config file.
+- To cut access, revoke the key on the Claude page.
 
 ## Data
 
@@ -67,8 +91,8 @@ uv sync                                    # Python 3.12+; makes .venv
 uv run python manage.py migrate
 uv run python manage.py runserver 8766     # http://localhost:8766
 uv run python manage.py etsy_sync          # one Etsy pull (needs the Etsy page set up locally)
-uv run python manage.py test               # 37 tests: costing maths, recipes, export round-trip,
-                                           # Etsy sign-in, sync, fee matching, pages
+uv run python manage.py test               # 45 tests: costing maths, recipes, export round-trip,
+                                           # Etsy sign-in, sync, fee matching, connector, pages
 ```
 
 After changing dependencies in `pyproject.toml`, refresh the pinned list the image installs from:
@@ -90,6 +114,7 @@ After changing dependencies in `pyproject.toml`, refresh the pinned list the ima
 | `orders/etsy.py` | Read-only Etsy API client (OAuth with PKCE, paging, rate limits) |
 | `orders/sync.py` | Pulls receipts, payments, ledger entries and listings; upserts by Etsy ID |
 | `orders/analysis.py` | Matches order lines to variants and builds each order's profit |
+| `connector/` | The MCP endpoint (`views.py`), its tools (`tools.py`), keys and the change log |
 | `orders/management/commands/etsy_sync.py` | One sync, or `--loop` for the sync container (plus nightly export) |
 | `Dockerfile`, `docker/entrypoint.sh` | The image: `web` or `sync` |
 | `deploy/` | TrueNAS app YAML and the deploy steps |

@@ -222,3 +222,9 @@ ol.steps > li { margin-bottom: 1rem; }
 ol.steps code { display: inline-block; margin-top: .3rem; user-select: all; }
 .inline-form-row { margin-top: .5rem; }
 details.inline { display: inline-block; margin-left: .4rem; }
+
+/* ---------- Claude page */
+.key-reveal { border-color: var(--accent); background: var(--accent-soft); }
+pre.copy { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: .6rem .8rem;
+  white-space: pre-wrap; word-break: break-all; user-select: all; font-size: .9rem; }
+.changes code.json { display: block; max-width: 28rem; white-space: pre-wrap; word-break: break-word; font-size: .78rem; }

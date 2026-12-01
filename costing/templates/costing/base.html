@@ -21,6 +21,7 @@
       <a href="{% url 'etsy' %}" {% if u == 'etsy' %}aria-current="page"{% endif %}>Etsy</a>
       <a href="{% url 'settings' %}" {% if u == 'settings' %}aria-current="page"{% endif %}>Settings</a>
       <a href="{% url 'backup' %}" {% if u == 'backup' %}aria-current="page"{% endif %}>Backup</a>
+      <a href="{% url 'claude' %}" {% if u == 'claude' or u == 'key_new' %}aria-current="page"{% endif %}>Claude</a>
     </nav>
     {% endwith %}
   </div>

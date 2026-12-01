@@ -12,6 +12,7 @@ urlpatterns = [
     path("healthz", healthz),
     path("", include("costing.urls")),
     path("", include("orders.urls")),
+    path("", include("connector.urls")),
     # Small single-user app: Django serves its own static files and photos (no separate web server).
     # Only the media folder is exposed, never the database or backups beside it.
     re_path(r"^static/(?P<path>.*)$", serve, {"document_root": settings.STATIC_DIR}),
