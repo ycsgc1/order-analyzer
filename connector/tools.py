@@ -133,8 +133,12 @@ def order_row(o: analysis.OrderResult):
     rc = o.receipt
     return {"receipt_id": rc.receipt_id, "date": rc.created.date().isoformat(), "buyer": rc.buyer_name,
             "status": rc.status, "items": [{"title": ir.item.title, "quantity": ir.item.quantity,
+                                            "unit_price": money(ir.item.price),
                                             "variations": ir.item.variation_text,
-                                            "costed_as": str(ir.variant) if ir.variant else None} for ir in o.items],
+                                            "costed_as": str(ir.variant) if ir.variant else None,
+                                            "unit_cost": money(ir.unit_cost)} for ir in o.items],
+            "items_gross": money(o.items_gross), "discount": money(o.discount), "units": o.units,
+            "label_cost": money(o.label_cost), "offsite_ads_fee": money(o.offsite_ads),
             "item_sales": money(o.revenue), "etsy_fees": money(o.fees), "product_profit": money(o.product_profit),
             "margin": None if o.margin is None else f"{o.margin * 100:.1f}%",
             "shipping_charged": money(o.shipping_charged), "shipping_net": money(o.shipping_net),
@@ -282,12 +286,15 @@ def get_packaging(args, key):
        "month": {"type": "string", "description": "YYYY-MM, same as custom with that month"},
        "limit": {"type": "integer", "description": "cap on orders listed (default 500, max 5000)"}})
 def list_orders(args, key):
-    qs, label, _period, _n = periods.select(analysis.receipts_qs(), args.get("period") or "", args.get("start"),
-                                            args.get("end"), args.get("n"), args.get("month") or "")
+    w = periods.select(analysis.receipts_qs(), args.get("period") or "", args.get("start"), args.get("end"),
+                       args.get("n"), args.get("month") or "")
     limit = max(1, min(int(args.get("limit") or 500), 5000))
-    results = analysis.Analyzer().orders(list(qs[:limit]))
+    results = analysis.Analyzer().orders(list(w.qs[:limit]))
     t = analysis.totals(results)
-    return {"window": label, "count": t["count"], "canceled": t["canceled"], "item_sales": money(t["revenue"]),
+    over = analysis.overhead(w.first, w.last)
+    return {"window": w.label, "count": t["count"], "canceled": t["canceled"], "item_sales": money(t["revenue"]),
+            "overhead": {"total": money(over["total"]), "by_type": {k: money(v) for k, v in over["by_type"].items()}},
+            "profit_after_overhead": money(t["profit"] + over["total"]),
             "etsy_fees": money(t["fees"]), "product_profit": money(t["product_profit"]),
             "margin": None if t["margin"] is None else f"{t['margin'] * 100:.1f}%",
             "shipping_charged": money(t["shipping_charged"]), "shipping_net": money(t["shipping_net"]),
@@ -296,6 +303,26 @@ def list_orders(args, key):
             "note": "Margin is product profit over item sales. Shipping net = shipping the buyer paid − its label; "
                     "free-shipping labels are product costs. total_profit = product_profit + shipping_net.",
             "orders": [order_row(o) for o in results]}
+
+
+@tool("monthly_summary", "One row per month for a window (default all time): orders, units, item sales before "
+      "and after discounts, shipping paid, labels, Etsy fees (incl. Offsite Ads), Offsite Ads fees and orders, "
+      "free-shipping orders, product profit and margin, shipping net, total profit, Etsy Ads and other shop "
+      "costs not tied to an order (listing fees, renewals), and profit after those. For ads and pricing analysis.",
+      {"period": {"type": "string", "enum": [k for k, _ in periods.PERIODS]},
+       "start": {"type": "string", "description": "YYYY-MM-DD"}, "end": {"type": "string", "description": "YYYY-MM-DD"}})
+def monthly_summary(args, key):
+    w = periods.select(analysis.receipts_qs(), args.get("period") or "all", args.get("start"), args.get("end"))
+    results = analysis.Analyzer().orders(w.qs)
+    rows = analysis.monthly(results, analysis.overhead(w.first, w.last))
+    out = []
+    for r in rows:
+        out.append({k: (int(v) if k in ("orders", "units", "free_shipping_orders", "offsite_ads_orders") else
+                        (None if v is None else f"{v * 100:.1f}%") if k == "margin" else
+                        v if k == "month" else money(v)) for k, v in r.items()})
+    return {"window": w.label, "months": out,
+            "notes": "revenue = item sales after discounts; margin = product_profit / revenue; fees include Offsite Ads; "
+                     "etsy_ads and other_overhead are negative and not in any order; profit_after_overhead = profit + both."}
 
 
 @tool("get_order", "One Etsy order in full: the profit breakdown (actual vs estimated fees), each item and the "

@@ -39,6 +39,8 @@
   <div><span>Margin</span><strong>{{ totals.margin|pct }}</strong></div>
   <div><span>Shipping net</span><strong class="{% if totals.shipping_net < 0 %}neg{% endif %}">{{ totals.shipping_net|money }}{% if totals.labels_estimated %}*{% endif %}</strong><span class="muted">of {{ totals.shipping_charged|money }} paid by buyers{% if totals.free_shipping %} · {{ totals.free_shipping }} free-shipping order{{ totals.free_shipping|pluralize }}{% endif %}</span></div>
   <div><span>Total profit</span><strong class="{% if totals.profit < 0 %}neg{% endif %}">{{ totals.profit|money }}</strong></div>
+  <div title="Shop costs not tied to one order, in this window: Etsy Ads, listing fees, expired-listing renewals"><span>Etsy Ads &amp; listing fees</span><strong>{{ totals.overhead|money }}</strong><span class="muted">Etsy Ads {{ totals.etsy_ads|money }}</span></div>
+  <div><span>Profit after those</span><strong class="{% if totals.after_overhead < 0 %}neg{% endif %}">{{ totals.after_overhead|money }}</strong></div>
 </div>
 
 <div class="table-wrap">

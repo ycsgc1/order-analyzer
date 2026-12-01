@@ -70,13 +70,17 @@
   - ledger: Share & Save credit and its reversal are order fee credits; RECOUP and billing payments
     are transfers
 
+- **v0.6.1 (2026-12-01), ads and the monthly view:** shop costs not tied to an order (Etsy Ads,
+  listing fees, expired renewals) shown per window on the orders page with profit after them;
+  connector `monthly_summary` (per month: orders, discounts, free shipping, labels, fees, Offsite Ads,
+  Etsy Ads, product/total profit, profit after overhead); order rows carry gross, discount, units,
+  label cost, Offsite Ads fee, unit price and unit cost.
+
 ## Next
 
 - [ ] **Pirate Ship refreshes.** Re-import monthly; USPS adjustments show up as changed costs.
 - [ ] **Multi-item quotes.** A calculator for any mix of items in one order.
-- [ ] **Monthly view.** Profit by month and by product from real orders, minus the shop costs
-      that aren't tied to one order: Etsy Ads (`prolist`, $111.73 in the first 90 days of ledger)
-      and listing fees and expired-listing renewals.
+- [ ] **Monthly view page.** The data is in `monthly_summary` (v0.6.1); a page with a chart would help.
 
 ## Later
 

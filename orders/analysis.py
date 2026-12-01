@@ -10,6 +10,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from django.utils import timezone
+
 from costing import calc, engine
 from costing.models import Package, Product, Variant
 
@@ -64,6 +66,30 @@ class OrderResult:
     @property
     def shipping_charged(self):
         return self.receipt.shipping or ZERO
+
+    @property
+    def items_gross(self):
+        """Item prices before the order's discount (Etsy sale or coupon)."""
+        return self.receipt.items_total if self.receipt.items_total is not None else self.revenue
+
+    @property
+    def discount(self):
+        return self.receipt.discount or ZERO
+
+    @property
+    def units(self):
+        return sum(ir.item.quantity for ir in self.items)
+
+    @property
+    def label_cost(self):
+        ln = next((ln for ln in self.breakdown.lines if ln.label == "Shipping label"), None)
+        return None if ln is None or ln.amount is None else -ln.amount
+
+    @property
+    def offsite_ads(self):
+        """Offsite Ads fee on this order (after any refund of it), already inside its fees."""
+        return -sum((e.amount for e in self.receipt.ledger.all()
+                     if e.amount is not None and (e.ledger_type or "").lower().startswith("offsite_ads_fee")), ZERO)
 
     @property
     def margin(self):
@@ -304,6 +330,52 @@ def totals(results: list[OrderResult]) -> dict:
     t["labels_estimated"] = sum(1 for r in counted if r.label_estimated)
     t["margin"] = t["product_profit"] / t["revenue"] if t["revenue"] else None
     return t
+
+
+def overhead(first=None, last=None) -> dict:
+    """Shop costs not tied to one order (Etsy Ads, listing fees, expired-listing renewals) in a window,
+    by type and by month. They come out of profit for the window, not out of any order."""
+    from . import periods
+    from .models import LedgerEntry
+    by_type, by_month = defaultdict(lambda: ZERO), defaultdict(lambda: defaultdict(lambda: ZERO))
+    for lt, amount, created in periods.apply(LedgerEntry.objects.all(), first, last).values_list(
+            "ledger_type", "amount", "created"):
+        kind, label, _refund = ledger.classify(lt)
+        if kind != ledger.OVERHEAD or amount is None:
+            continue
+        by_type[label] += amount
+        by_month[timezone.localtime(created).strftime("%Y-%m")][label] += amount
+    return {"total": sum(by_type.values(), ZERO), "by_type": dict(by_type),
+            "by_month": {m: dict(v) for m, v in sorted(by_month.items())}}
+
+
+def monthly(results: list[OrderResult], over: dict) -> list[dict]:
+    """One row per month: orders, discounts, free shipping, Offsite Ads, Etsy Ads and profit."""
+    rows = defaultdict(lambda: defaultdict(lambda: ZERO))
+    for r in results:
+        if not r.counted:
+            continue
+        m = rows[timezone.localtime(r.receipt.created).strftime("%Y-%m")]
+        m["orders"] += 1
+        m["units"] += r.units
+        m["free_shipping_orders"] += r.free_shipping
+        m["offsite_ads_orders"] += r.offsite_ads > 0
+        for k in ("items_gross", "discount", "revenue", "shipping_charged", "fees", "offsite_ads", "product_profit",
+                  "shipping_net", "profit"):
+            m[k] += getattr(r, k)
+        m["labels"] += r.label_cost or ZERO
+    out = []
+    for month in sorted(set(rows) | set(over["by_month"])):
+        m = rows[month]
+        oh = over["by_month"].get(month, {})
+        oh_total = sum(oh.values(), ZERO)
+        out.append({"month": month, **{k: m[k] for k in ("orders", "units", "free_shipping_orders", "offsite_ads_orders")},
+                    **{k: m[k] for k in ("items_gross", "discount", "revenue", "shipping_charged", "labels", "fees",
+                                         "offsite_ads", "product_profit", "shipping_net", "profit")},
+                    "margin": m["product_profit"] / m["revenue"] if m["revenue"] else None,
+                    "etsy_ads": oh.get("Etsy Ads (charged daily)", ZERO), "other_overhead": oh_total - oh.get("Etsy Ads (charged daily)", ZERO),
+                    "profit_after_overhead": m["profit"] + oh_total})
+    return out
 
 
 def receipts_qs():

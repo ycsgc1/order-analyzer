@@ -80,7 +80,7 @@ class MCPTests(TestCase):
 
     # ------------------------------------------------------------ reads
     def test_read_tools_run(self):
-        for tool_name, args in [("overview", {}), ("list_products", {}), ("get_product", {"product_id": self.p.pk}),
+        for tool_name, args in [("overview", {}), ("monthly_summary", {}), ("list_products", {}), ("get_product", {"product_id": self.p.pk}),
                            ("list_supplies", {}), ("get_supply", {"supply_id": self.pla.pk}), ("get_packaging", {}),
                            ("list_orders", {}), ("list_unlinked_items", {}), ("etsy_status", {}),
                            ("get_settings", {}), ("list_changes", {})]:

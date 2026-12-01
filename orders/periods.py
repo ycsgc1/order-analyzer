@@ -64,19 +64,30 @@ def apply(qs, first: date | None, last: date | None):
     return qs
 
 
-def select(qs, period: str = "", start=None, end=None, n=None, month: str = ""):
-    """-> (queryset or list, description). `qs` must be newest first."""
+class Window:
+    """What a period resolved to: the orders, a description, and the first/last day (None = open)."""
+    def __init__(self, qs, label, period, n, first, last):
+        self.qs, self.label, self.period, self.n, self.first, self.last = qs, label, period, n, first, last
+
+    def __iter__(self):                       # old callers unpack (qs, label, period, n)
+        return iter((self.qs, self.label, self.period, self.n))
+
+
+def select(qs, period: str = "", start=None, end=None, n=None, month: str = "") -> Window:
+    """`qs` must be newest first. For last_n the days are filled in from the orders it picks."""
     start, end = parse_date(start), parse_date(end)
     if month:
         period, (start, end) = "custom", month_range(month)
     period = period if period in LABELS else ("custom" if (start or end) else DEFAULT)
     if period == "last_n":
         n = max(1, min(int(n or 100), 5000))
-        return qs[:n], f"Last {n} orders", period, n
+        picked = list(qs[:n])
+        first = timezone.localtime(picked[-1].created).date() if picked else None
+        return Window(picked, f"Last {n} orders", period, n, first, timezone.localdate() if picked else None)
     first, last = date_range(period, start, end)
     label = LABELS[period]
     if first or last:
         f = f"{first:%b %-d, %Y}" if first else "the start"
         t = f"{last:%b %-d, %Y}" if last else "today"
         label += f": {f} – {t}" if first != last else f": {first:%b %-d, %Y}"
-    return apply(qs, first, last), label, period, n
+    return Window(apply(qs, first, last), label, period, n, first, last)

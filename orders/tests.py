@@ -484,6 +484,22 @@ class ShippingAndWindowTests(AnalysisTests):
         self.assertEqual(ledger.classify("billing_payment")[0], ledger.NOT_A_FEE)
         self.assertEqual(ledger.classify("shipping_labels")[0], ledger.LABEL)
 
+    def test_etsy_ads_and_monthly_summary(self):
+        created = Receipt.objects.get().created
+        sync.save_ledger({"entry_id": 60, "ledger_id": 9, "amount": -150, "currency": "USD", "description": "Etsy Ads",
+                          "ledger_type": "prolist", "reference_type": "prolist", "reference_id": 1,
+                          "created_timestamp": int(created.timestamp()) + 60})
+        rc = Receipt.objects.get()
+        month = timezone.localtime(rc.created).strftime("%Y-%m")
+        res = analysis.Analyzer().orders(analysis.receipts_qs())
+        rows = analysis.monthly(res, analysis.overhead())
+        row = next(r for r in rows if r["month"] == month)
+        self.assertEqual((row["orders"], row["etsy_ads"], row["discount"], row["items_gross"]), (1, D("-1.50"), D("4.00"), D("16.00")))
+        self.assertEqual(row["profit_after_overhead"], row["profit"] - D("1.50"))
+        page = self.client.get(reverse("orders") + "?period=all")
+        self.assertEqual(page.context["totals"]["etsy_ads"], D("-1.50"))
+        self.assertContains(page, "Etsy Ads")
+
     def test_windows_match_etsy(self):
         from datetime import date
         from . import periods

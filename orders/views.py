@@ -28,12 +28,17 @@ def variant_choices():
 # ---------------------------------------------------------------- orders
 def orders(request):
     g = request.GET
-    qs, label, period, n = periods.select(analysis.receipts_qs(), g.get("period", ""), g.get("start"), g.get("end"),
-                                          g.get("n"), g.get("month", ""))
-    results = analysis.Analyzer().orders(qs)
+    w = periods.select(analysis.receipts_qs(), g.get("period", ""), g.get("start"), g.get("end"), g.get("n"),
+                       g.get("month", ""))
+    results = analysis.Analyzer().orders(w.qs)
+    totals = analysis.totals(results)
+    over = analysis.overhead(w.first, w.last)
+    totals["overhead"] = over["total"]
+    totals["etsy_ads"] = over["by_type"].get("Etsy Ads (charged daily)", analysis.ZERO)
+    totals["after_overhead"] = totals["profit"] + over["total"]
     return render(request, "orders/orders.html", {
-        "results": results, "totals": analysis.totals(results), "range_label": label, "period": period,
-        "periods": periods.PERIODS, "n": n or 100, "start": g.get("start", ""), "end": g.get("end", ""),
+        "results": results, "totals": totals, "range_label": w.label, "period": w.period,
+        "periods": periods.PERIODS, "n": w.n or 100, "start": g.get("start", ""), "end": g.get("end", ""),
         "conn": EtsyConnection.load(), "unlinked": sum(1 for r in results if "item not linked" in r.flags),
     })
 
