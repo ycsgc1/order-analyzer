@@ -13,10 +13,28 @@
   {% endfor %}
   </tbody>
   <tfoot>
+    {% if total_regular.has_shipping %}
+    <tr>
+      <th>Product profit</th>
+      {% if sale %}<th class="n {% if total_sale.product_profit < 0 %}neg{% endif %}">{{ total_sale.product_profit|money }}<span class="margin">{{ total_sale.margin|pct }} margin</span></th>{% endif %}
+      <th class="n {% if total_regular.product_profit < 0 %}neg{% endif %}">{{ total_regular.product_profit|money }}<span class="margin">{{ total_regular.margin|pct }} margin</span></th>
+    </tr>
+    <tr>
+      <th>Shipping net <span class="line-detail">shipping charged − label − Etsy's fee on shipping</span></th>
+      {% if sale %}<th class="n {% if total_sale.shipping_net < 0 %}neg{% endif %}">{{ total_sale.shipping_net|money }}</th>{% endif %}
+      <th class="n {% if total_regular.shipping_net < 0 %}neg{% endif %}">{{ total_regular.shipping_net|money }}</th>
+    </tr>
+    <tr>
+      <th>Total profit</th>
+      {% if sale %}<th class="n {% if total_sale.profit < 0 %}neg{% endif %}">{{ total_sale.profit|money }}</th>{% endif %}
+      <th class="n {% if total_regular.profit < 0 %}neg{% endif %}">{{ total_regular.profit|money }}</th>
+    </tr>
+    {% else %}
     <tr>
       <th>Profit</th>
       {% if sale %}<th class="n {% if total_sale.profit < 0 %}neg{% endif %}">{{ total_sale.profit|money }}<span class="margin">{{ total_sale.margin|pct }} margin</span></th>{% endif %}
       <th class="n {% if total_regular.profit < 0 %}neg{% endif %}">{{ total_regular.profit|money }}<span class="margin">{{ total_regular.margin|pct }} margin</span></th>
     </tr>
+    {% endif %}
   </tfoot>
 </table>

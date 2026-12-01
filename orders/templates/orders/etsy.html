@@ -38,9 +38,11 @@
   <form method="post" action="{% url 'etsy_settings' %}" class="stack inline-form">
     {% csrf_token %}
     <div><label for="pull_since">Pull orders from</label><input id="pull_since" type="date" name="pull_since" value="{{ conn.pull_since|date:'Y-m-d' }}">
-      <div class="helptext">Blank = the last 90 days. Later syncs only fetch what changed.</div></div>
+      <div class="helptext">Blank = the last 90 days. Moving it earlier pulls the older orders on the next sync.
+        {% if oldest_order %}Orders here go back to {{ oldest_order|date:"M j, Y" }}.{% endif %}
+        {% if conn.backfill_from %}<strong>Pulling everything from {{ conn.backfill_from|date:"M j, Y" }} on the next sync.</strong>{% endif %}</div></div>
     <div><label for="every">Sync every (minutes)</label><input id="every" type="number" min="15" name="sync_every_minutes" value="{{ conn.sync_every_minutes }}"></div>
-    <div><label class="toggle"><input type="checkbox" name="repull"> Pull everything from that date again</label></div>
+    <div><label class="toggle"><input type="checkbox" name="repull"> Pull everything from that date again, even if it isn't earlier</label></div>
     <div><button class="btn primary">Save</button></div>
   </form>
   {% if runs %}

@@ -48,7 +48,20 @@ class OrderResult:
 
     @property
     def profit(self):
+        """Everything: product profit plus shipping net."""
         return self.breakdown.profit
+
+    @property
+    def product_profit(self):
+        return self.breakdown.product_profit
+
+    @property
+    def shipping_net(self):
+        return self.breakdown.shipping_net
+
+    @property
+    def shipping_charged(self):
+        return self.receipt.shipping or ZERO
 
     @property
     def margin(self):
@@ -140,12 +153,12 @@ class Analyzer:
         subtotal = receipt.subtotal if receipt.subtotal is not None else ZERO
         shipping = receipt.shipping or ZERO
         gift = receipt.gift_wrap or ZERO
-        b.revenue = subtotal + shipping + gift
+        b.revenue = subtotal + gift          # item sales; shipping charged is kept apart (shipping net)
         detail = f"items {calc.money(receipt.items_total or ZERO)}"
         if receipt.discount:
             detail += f" − discount {calc.money(receipt.discount)}"
         b.lines.append(calc.Line("Items", subtotal, detail))
-        b.lines.append(calc.Line("Shipping charged", shipping, "what the buyer paid for shipping"))
+        b.lines.append(calc.Line("Shipping charged", shipping, "what the buyer paid for shipping", group="shipping"))
         if gift:
             b.lines.append(calc.Line("Gift wrap", gift))
         if receipt.refunded:
@@ -196,20 +209,21 @@ class Analyzer:
         if labels:
             n = len(labels)
             b.lines.append(calc.Line("Shipping label", -sum((sh.cost for sh in labels), ZERO),
-                                     "actual, from Pirate Ship" + (f" ({n} labels)" if n > 1 else "")))
+                                     "actual, from Pirate Ship" + (f" ({n} labels)" if n > 1 else ""), group="shipping"))
         elif pkg is None:
-            b.lines.append(calc.Line("Shipping label", None, "estimate needs a package"))
+            b.lines.append(calc.Line("Shipping label", None, "estimate needs a package", group="shipping"))
         elif pkg.label_cost is None:
-            b.lines.append(calc.Line("Shipping label", None, f"label cost not set on {pkg.name}"))
+            b.lines.append(calc.Line("Shipping label", None, f"label cost not set on {pkg.name}", group="shipping"))
             flags.append("no label cost")
         else:
             b.lines.append(calc.Line("Shipping label", -pkg.label_cost,
-                                     f"typical label for {pkg.name} (estimate: no Pirate Ship label matched)"))
+                                     f"typical label for {pkg.name} (estimate: no Pirate Ship label matched)",
+                                     group="shipping"))
 
         # Etsy's fees. Actual where the ledger has entries tied to this order (refunds of fees net
         # against them), estimated from Settings where it doesn't. Processing comes from the payment.
         base = subtotal + shipping + gift
-        groups, unknown = {}, []
+        groups, unknown, shipping_labels = {}, [], set()
         for e in receipt.ledger.all():
             if e.amount is None:
                 continue
@@ -221,9 +235,12 @@ class Analyzer:
                 continue
             total, n = groups.get(label, (ZERO, 0))
             groups[label] = (total + e.amount, n + 1)
+            if (e.ledger_type or "").startswith("shipping_transaction"):
+                shipping_labels.add(label)
         fee_lines = []
         for label, (total, n) in groups.items():
-            fee_lines.append(calc.Line(label, total, "actual, from Etsy's ledger" + (f" ({n} entries)" if n > 1 else "")))
+            fee_lines.append(calc.Line(label, total, "actual, from Etsy's ledger" + (f" ({n} entries)" if n > 1 else ""),
+                                       group="shipping" if label in shipping_labels else ""))
         line_count = sum(1 for _ in items) or 1
         if groups:
             if "Listing renewal" not in groups:
@@ -231,8 +248,12 @@ class Analyzer:
                                            f"estimate: {calc.money(rates.listing_fee)} × {line_count}, not found in the ledger"))
         else:
             flags.append("fees estimated")
-            fee_lines.append(calc.Line("Etsy transaction fee", -calc.cents(base * calc.pct(rates.transaction_pct)),
-                                       f"estimate: {calc.num(rates.transaction_pct)}% of items + shipping"))
+            fee_lines.append(calc.Line("Etsy transaction fee", -calc.cents((subtotal + gift) * calc.pct(rates.transaction_pct)),
+                                       f"estimate: {calc.num(rates.transaction_pct)}% of items"))
+            if shipping:
+                fee_lines.append(calc.Line("Etsy transaction fee on shipping",
+                                           -calc.cents(shipping * calc.pct(rates.transaction_pct)),
+                                           f"estimate: {calc.num(rates.transaction_pct)}% of shipping", group="shipping"))
             qty = sum(ir.item.quantity for ir in items) or 1
             fee_lines.append(calc.Line("Listing renewal", -calc.cents(rates.listing_fee * qty),
                                        f"estimate: {calc.money(rates.listing_fee)} × {qty} sold"))
@@ -256,6 +277,16 @@ class Analyzer:
 
     def orders(self, receipts) -> list[OrderResult]:
         return [self.order(r) for r in receipts]
+
+
+def totals(results: list[OrderResult]) -> dict:
+    """Totals over counted orders. Margin is product profit over item sales; shipping net is apart."""
+    counted = [r for r in results if r.counted]
+    t = {"count": len(counted), "canceled": len(results) - len(counted)}
+    for k in ("revenue", "fees", "product_profit", "shipping_charged", "shipping_net", "profit"):
+        t[k] = sum((getattr(r, k) for r in counted), ZERO)
+    t["margin"] = t["product_profit"] / t["revenue"] if t["revenue"] else None
+    return t
 
 
 def receipts_qs():

@@ -6,6 +6,7 @@
   <div>
     <h1>Orders</h1>
     <p class="lede">Real Etsy orders: money in and Etsy's fees from Etsy, costs from your recipes, kit and packaging.
+      Shipping is kept apart: margin is product profit on item sales, and <em>shipping net</em> is what buyers paid for shipping minus labels and Etsy's fee on it.
       Fees are <strong>actual</strong> where Etsy's records are in, otherwise estimated from Settings.</p>
   </div>
   <form method="get" class="row-actions">
@@ -27,10 +28,12 @@
 
 <div class="stats">
   <div><span>Orders</span><strong>{{ totals.count }}</strong>{% if totals.canceled %} <span class="muted">+ {{ totals.canceled }} canceled</span>{% endif %}</div>
-  <div><span>Revenue</span><strong>{{ totals.revenue|money }}</strong></div>
+  <div><span>Item sales</span><strong>{{ totals.revenue|money }}</strong></div>
   <div><span>Etsy fees</span><strong>{{ totals.fees|money }}</strong></div>
-  <div><span>Profit</span><strong class="{% if totals.profit < 0 %}neg{% endif %}">{{ totals.profit|money }}</strong></div>
+  <div><span>Product profit</span><strong class="{% if totals.product_profit < 0 %}neg{% endif %}">{{ totals.product_profit|money }}</strong></div>
   <div><span>Margin</span><strong>{{ totals.margin|pct }}</strong></div>
+  <div><span>Shipping net</span><strong class="{% if totals.shipping_net < 0 %}neg{% endif %}">{{ totals.shipping_net|money }}</strong><span class="muted">of {{ totals.shipping_charged|money }} charged</span></div>
+  <div><span>Total profit</span><strong class="{% if totals.profit < 0 %}neg{% endif %}">{{ totals.profit|money }}</strong></div>
 </div>
 
 <div class="table-wrap">
@@ -40,10 +43,12 @@
       <th data-sort="num">Date</th>
       <th data-sort="text">Buyer</th>
       <th data-sort="text">Items</th>
-      <th data-sort="num" class="n">Revenue</th>
+      <th data-sort="num" class="n">Item sales</th>
       <th data-sort="num" class="n">Fees</th>
-      <th data-sort="num" class="n">Profit</th>
+      <th data-sort="num" class="n">Product profit</th>
       <th data-sort="num" class="n">Margin</th>
+      <th data-sort="num" class="n" title="Shipping charged − labels − Etsy's fee on shipping">Shipping net</th>
+      <th data-sort="num" class="n">Total</th>
       <th data-sort="num">Notes</th>
     </tr>
   </thead>
@@ -55,12 +60,14 @@
       <td data-v="{{ r.items|length }}">{% for ir in r.items %}<span class="item-line">{% listing_image ir.item.listing_id as etsy_img %}{% if etsy_img %}<img class="thumb tiny" src="{{ etsy_img }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="thumb tiny empty"></span>{% endif %}<span>{% if ir.item.quantity > 1 %}{{ ir.item.quantity }}× {% endif %}{% if ir.variant %}{{ ir.variant.product.name }}{% if ir.variant.name != "Standard" %} · {{ ir.variant.name }}{% endif %}{% else %}<span class="muted">{{ ir.item.title|truncatechars:40 }}</span>{% endif %}</span></span>{% endfor %}</td>
       <td class="n" data-v="{{ r.revenue|sortkey }}">{{ r.revenue|money }}</td>
       <td class="n" data-v="{{ r.fees|sortkey }}">{{ r.fees|money }}</td>
-      <td class="n strong {% if r.profit < 0 %}neg{% endif %}" data-v="{{ r.profit|sortkey }}">{{ r.profit|money }}</td>
+      <td class="n strong {% if r.product_profit < 0 %}neg{% endif %}" data-v="{{ r.product_profit|sortkey }}">{{ r.product_profit|money }}</td>
       <td class="n" data-v="{{ r.margin|sortkey }}">{{ r.margin|pct }}</td>
+      <td class="n {% if r.shipping_net < 0 %}neg{% endif %}" data-v="{{ r.shipping_net|sortkey }}">{{ r.shipping_net|money }}</td>
+      <td class="n" data-v="{{ r.profit|sortkey }}">{{ r.profit|money }}</td>
       <td data-v="{{ r.flags|length }}">{% for f in r.flags %}<span class="badge warn">{{ f }}</span> {% empty %}<span class="ok">✓</span>{% endfor %}{% if r.receipt.status|lower == "fully refunded" %} <span class="badge">{{ r.receipt.status }}</span>{% endif %}</td>
     </tr>
   {% empty %}
-    <tr><td colspan="8" class="empty-row">No orders yet.{% if conn.connected %} The sync pulls them every {{ conn.sync_every_minutes }} minutes.{% endif %}</td></tr>
+    <tr><td colspan="10" class="empty-row">No orders yet.{% if conn.connected %} The sync pulls them every {{ conn.sync_every_minutes }} minutes.{% endif %}</td></tr>
   {% endfor %}
   </tbody>
 </table>

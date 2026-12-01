@@ -89,9 +89,13 @@ def money(v):
 def lines(bd: calc.Breakdown | None):
     if bd is None:
         return None
-    return {"profit": money(bd.total), "margin": None if bd.margin is None else f"{bd.margin * 100:.1f}%",
-            "lines": [{"label": ln.label, "amount": money(ln.amount), "detail": ln.detail} for ln in bd.lines],
-            "missing": bd.warnings}
+    out = {"profit": money(bd.total), "margin": None if bd.margin is None else f"{bd.margin * 100:.1f}%",
+           "lines": [{"label": ln.label, "amount": money(ln.amount), "detail": ln.detail,
+                      **({"group": ln.group} if ln.group else {})} for ln in bd.lines],
+           "missing": bd.warnings}
+    if bd.has_shipping:        # margin is product profit over item sales; shipping net is apart
+        out.update({"product_profit": money(bd.product_profit), "shipping_net": money(bd.shipping_net)})
+    return out
 
 
 def snap(obj, fields):
@@ -131,8 +135,10 @@ def order_row(o: analysis.OrderResult):
             "status": rc.status, "items": [{"title": ir.item.title, "quantity": ir.item.quantity,
                                             "variations": ir.item.variation_text,
                                             "costed_as": str(ir.variant) if ir.variant else None} for ir in o.items],
-            "revenue": money(o.revenue), "etsy_fees": money(o.fees), "profit": money(o.profit),
+            "item_sales": money(o.revenue), "etsy_fees": money(o.fees), "product_profit": money(o.product_profit),
             "margin": None if o.margin is None else f"{o.margin * 100:.1f}%",
+            "shipping_charged": money(o.shipping_charged), "shipping_net": money(o.shipping_net),
+            "total_profit": money(o.profit),
             "package": o.package.name if o.package else None,
             "package_how": o.package_how or None, "notes": o.flags}
 
@@ -263,8 +269,9 @@ def get_packaging(args, key):
                          for p in ctx.packages.values()]}
 
 
-@tool("list_orders", "Etsy orders with revenue, Etsy fees, profit, margin and notes (e.g. fees estimated, item "
-      "not linked). Newest first.",
+@tool("list_orders", "Etsy orders with item sales, Etsy fees, product profit and margin (on item sales), shipping "
+      "net (shipping charged − labels − Etsy's fee on shipping), total profit, and notes (e.g. fees estimated). "
+      "Newest first.",
       {"month": {"type": "string", "description": "YYYY-MM; omit for the newest orders"},
        "limit": {"type": "integer", "description": "default 50, max 500"}})
 def list_orders(args, key):
@@ -278,11 +285,14 @@ def list_orders(args, key):
         qs = qs.filter(created__date__gte=start, created__date__lt=date(y + (m == 12), m % 12 + 1, 1))
     limit = max(1, min(int(args.get("limit") or 50), 500))
     results = analysis.Analyzer().orders(qs[:limit])
-    counted = [o for o in results if o.counted]
-    total_rev = sum((o.revenue for o in counted), Decimal("0"))
-    total_profit = sum((o.profit for o in counted), Decimal("0"))
-    return {"count": len(counted), "canceled": len(results) - len(counted),
-            "revenue": money(total_rev), "profit": money(total_profit),
+    t = analysis.totals(results)
+    return {"count": t["count"], "canceled": t["canceled"], "item_sales": money(t["revenue"]),
+            "etsy_fees": money(t["fees"]), "product_profit": money(t["product_profit"]),
+            "margin": None if t["margin"] is None else f"{t['margin'] * 100:.1f}%",
+            "shipping_charged": money(t["shipping_charged"]), "shipping_net": money(t["shipping_net"]),
+            "total_profit": money(t["profit"]),
+            "note": "Margin is product profit over item sales. Shipping net = shipping charged − labels − "
+                    "Etsy's fee on shipping, kept apart; total_profit = product_profit + shipping_net.",
             "orders": [order_row(o) for o in results]}
 
 
@@ -323,7 +333,10 @@ def etsy_status(args, key):
     return {"connected": conn.connected, "shop": conn.shop_name, "shop_id": conn.shop_id,
             "pull_since": conn.pull_since.isoformat() if conn.pull_since else None,
             "sync_every_minutes": conn.sync_every_minutes, "sync_requested": conn.sync_requested,
+            "backfill_queued_from": conn.backfill_from.isoformat() if conn.backfill_from else None,
             "orders_pulled": Receipt.objects.count(),
+            "orders_go_back_to": (lambda d: d.date().isoformat() if d else None)(
+                Receipt.objects.order_by("created").values_list("created", flat=True).first()),
             "recent_syncs": [{"started": r.started.isoformat(), "ok": r.ok, "trigger": r.trigger,
                               "orders": r.receipts, "payments": r.payments, "ledger": r.ledger,
                               "listings": r.listings, "message": r.message} for r in SyncRun.objects.all()[:8]],

@@ -32,6 +32,9 @@ class EtsyConnection(models.Model):
                                   help_text="The first sync pulls orders from this date on. Blank = 90 days back.")
     receipts_synced_to = models.DateTimeField(null=True, blank=True)
     ledger_synced_to = models.DateTimeField(null=True, blank=True)
+    backfill_from = models.DateField(null=True, blank=True,
+                                     help_text="Pull everything from this date on the next sync, then clear. Set when "
+                                               "'Pull orders from' moves earlier or a full re-pull is asked for.")
     sync_every_minutes = models.PositiveIntegerField(default=60)
     sync_requested = models.BooleanField(default=False)
     last_export_on = models.DateField(null=True, blank=True)

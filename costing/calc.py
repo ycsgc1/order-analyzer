@@ -77,13 +77,14 @@ class Line:
     amount: Decimal | None
     detail: str = ""
     optional: bool = False
+    group: str = ""          # "shipping": shipping charged, labels and Etsy's fee on shipping, kept apart
 
 
 @dataclass
 class Breakdown:
     lines: list[Line] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    revenue: Decimal = ZERO       # price (+ shipping) the margin is measured against
+    revenue: Decimal = ZERO       # item sales the margin is measured against (shipping charged isn't revenue here)
 
     @property
     def total(self) -> Decimal:
@@ -91,11 +92,26 @@ class Breakdown:
 
     @property
     def profit(self) -> Decimal:
+        """Everything: product profit plus shipping net."""
         return self.total
 
     @property
+    def shipping_net(self) -> Decimal:
+        """Shipping charged minus labels and Etsy's fee on shipping (negative: shipping costs more than it brings in)."""
+        return sum((ln.amount for ln in self.lines if ln.group == "shipping" and ln.amount is not None), ZERO)
+
+    @property
+    def has_shipping(self) -> bool:
+        return any(ln.group == "shipping" for ln in self.lines)
+
+    @property
+    def product_profit(self) -> Decimal:
+        return self.total - self.shipping_net
+
+    @property
     def margin(self) -> Decimal | None:
-        return self.total / self.revenue if self.revenue > 0 else None
+        """Product profit over item sales; shipping is kept apart (owner's choice, 2026-11-30)."""
+        return self.product_profit / self.revenue if self.revenue > 0 else None
 
     @property
     def complete(self) -> bool:
@@ -158,8 +174,11 @@ def etsy_fees(item: Decimal, shipping: Decimal, rates: Rates, per_order: bool) -
     """Etsy's cut of a sale. `per_order` adds the fixed processing fee, which is charged once per order."""
     base = item + shipping
     on = "item + shipping" if shipping else "item"
-    lines = [Line("Etsy transaction fee", -cents(base * pct(rates.transaction_pct)),
-                  f"{num(rates.transaction_pct)}% of {on}")]
+    lines = [Line("Etsy transaction fee", -cents(item * pct(rates.transaction_pct)),
+                  f"{num(rates.transaction_pct)}% of item")]
+    if shipping:
+        lines.append(Line("Etsy fee on shipping", -cents(shipping * pct(rates.transaction_pct)),
+                          f"{num(rates.transaction_pct)}% of shipping", group="shipping"))
 
     taxed = base * (1 + pct(rates.sales_tax_pct))
     processing = taxed * pct(rates.processing_pct) + (rates.processing_fixed if per_order else ZERO)
@@ -196,26 +215,27 @@ def order_profit(price: Decimal, shipping: Decimal | None, cost: Breakdown, kit:
     """An order containing just this one item."""
     b = Breakdown(warnings=list(cost.warnings) + list(kit.warnings))
     ship = shipping if shipping is not None else ZERO
-    b.revenue = price + ship
+    b.revenue = price
     b.lines.append(Line("Price", cents(price)))
     if shipping is None:
-        b.lines.append(Line("Shipping charged", None, "not set on the product"))
+        b.lines.append(Line("Shipping charged", None, "not set on the product", group="shipping"))
         b.warnings.append("Shipping charged isn't set")
     else:
-        b.lines.append(Line("Shipping charged", cents(shipping), "what the buyer pays for shipping"))
+        b.lines.append(Line("Shipping charged", cents(shipping), "what the buyer pays for shipping", group="shipping"))
     b.lines.append(Line("Unit cost", -cost.total, "everything inside the item"))
     b.lines.append(Line("Order kit", -kit.total, "goes in every order once"))
     if package is None:
         b.lines.append(Line("Packaging", None, "no package chosen"))
-        b.lines.append(Line("Shipping label", None, "no package chosen"))
+        b.lines.append(Line("Shipping label", None, "no package chosen", group="shipping"))
         b.warnings.append("No package chosen")
     else:
         b.warnings += package.warnings
         b.lines.append(Line("Packaging", -package.total, package_name))
         if label is None:
-            b.lines.append(Line("Shipping label", None, f"label cost not set on {package_name}"))
+            b.lines.append(Line("Shipping label", None, f"label cost not set on {package_name}", group="shipping"))
             b.warnings.append(f"Label cost isn't set on {package_name}")
         else:
-            b.lines.append(Line("Shipping label", -cents(label), f"typical Pirate Ship label · {package_name}"))
+            b.lines.append(Line("Shipping label", -cents(label), f"typical Pirate Ship label · {package_name}",
+                                group="shipping"))
     b.lines += etsy_fees(price, ship, rates, per_order=True)
     return b

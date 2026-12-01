@@ -235,3 +235,5 @@ pre.copy { background: var(--surface); border: 1px solid var(--line); border-rad
 .changes code.json { display: block; max-width: 28rem; white-space: pre-wrap; word-break: break-word; font-size: .78rem; }
 .data tr.uncounted td { color: var(--muted); }
 .data tr.uncounted td.strong { font-weight: 400; }
+
+.breakdown tr.subtotal th { border-top: 1px solid var(--line); padding-top: .4rem; }

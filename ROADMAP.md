@@ -49,6 +49,13 @@
   - connector: import_pirate_ship, pirate_ship_summary, package names, labels on get_order,
     set_photo from an uploaded file; tools/mcp-call.py for calling new tools from a shell
 
+- **v0.5.1 (2026-11-30), shipping kept apart; backfill that works:**
+  - margin = product profit / item sales; shipping net (charged − labels − Etsy's fee on shipping)
+    and total profit shown separately on orders, totals, the connector and the CSV export
+  - moving "Pull orders from" earlier queues a backfill (its own field, so a running sync can't
+    overwrite it) and starts it within a minute; an earlier date saved before 0.5.1 is queued
+    on upgrade
+
 ## Next
 
 - [ ] **Pirate Ship refreshes.** Re-import monthly; USPS adjustments show up as changed costs.

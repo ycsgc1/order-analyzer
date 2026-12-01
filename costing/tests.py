@@ -36,6 +36,9 @@ class CalcTests(TestCase):
         # 14 − 2 − 0.50 − 0.30 − 4.50 − 0.91 transaction − (0.42 + 0.25) processing − 0.20 listing
         self.assertEqual(b.profit, D("4.92"))
         self.assertTrue(b.complete)
+        # Shipping kept apart: 4 charged − 4.50 label − 0.26 fee on shipping; margin on the 10 item price only
+        self.assertEqual((b.shipping_net, b.product_profit, b.revenue), (D("-0.76"), D("5.68"), D("10")))
+        self.assertEqual(b.margin, D("0.568"))
 
     def test_offsite_ads_cap_and_share_save(self):
         r = calc.Rates(offsite_ads_on=True, offsite_ads_cap=D("1"), share_save_on=True)

@@ -135,15 +135,18 @@ def _orders_csvs() -> tuple[str, str]:
         orders.append({"receipt_id": rc.receipt_id, "created": rc.created.isoformat(), "status": rc.status,
                        "buyer": rc.buyer_name, "state": rc.state, "items_total": _out(rc.items_total),
                        "discount": _out(rc.discount), "shipping": _out(rc.shipping), "tax": _out(rc.tax),
-                       "revenue": _out(r.revenue), "etsy_fees": _out(r.fees), "profit": _out(r.profit),
-                       "margin": "" if r.margin is None else f"{r.margin:.4f}", "notes": "; ".join(r.flags)})
+                       "item_sales": _out(r.revenue), "etsy_fees": _out(r.fees),
+                       "product_profit": _out(r.product_profit),
+                       "margin": "" if r.margin is None else f"{r.margin:.4f}",
+                       "shipping_net": _out(r.shipping_net), "total_profit": _out(r.profit),
+                       "notes": "; ".join(r.flags)})
         for ir in r.items:
             items.append({"receipt_id": rc.receipt_id, "transaction_id": ir.item.transaction_id,
                           "listing_id": ir.item.listing_id, "title": ir.item.title, "variations": ir.item.variation_text,
                           "quantity": ir.item.quantity, "price": _out(ir.item.price),
                           "costed_as": str(ir.variant) if ir.variant else "", "unit_cost": _out(ir.unit_cost)})
     of = ["receipt_id", "created", "status", "buyer", "state", "items_total", "discount", "shipping", "tax",
-          "revenue", "etsy_fees", "profit", "margin", "notes"]
+          "item_sales", "etsy_fees", "product_profit", "margin", "shipping_net", "total_profit", "notes"]
     itf = ["receipt_id", "transaction_id", "listing_id", "title", "variations", "quantity", "price", "costed_as", "unit_cost"]
     return _csv(orders, of), _csv(items, itf)
 

@@ -217,6 +217,33 @@ class SyncTests(TempData):
         self.assertIn("Expired listings not pulled", run.message)
         self.assertEqual(Listing.objects.count(), 2)
 
+    def test_moving_pull_date_earlier_backfills_even_if_a_sync_is_running(self):
+        conn = connected()
+        self.assertTrue(sync.run(client(conn, FakeEtsy())).ok)
+        self.client.post(reverse("etsy_settings"), {"pull_since": "2025-01-01", "sync_every_minutes": "60"})
+        conn = EtsyConnection.load()
+        self.assertEqual((str(conn.backfill_from), conn.sync_requested), ("2025-01-01", True))
+        self.assertTrue(conn.access_token)                                  # tokens untouched by the save
+        fake = FakeEtsy()
+        run = sync.run(client(conn, fake))
+        receipts_call = next(u for _m, u, _h, _f in fake.calls if "/receipts?" in u)
+        start = int(parse_qs(urlparse(receipts_call).query)["min_last_modified"][0])
+        self.assertEqual(start, 1735689600)                                 # 2025-01-01 00:00 UTC
+        self.assertIn("Backfilled orders from", run.message)
+        self.assertIsNone(EtsyConnection.load().backfill_from)              # done, cleared
+        # A request made while a sync runs isn't lost: that run started without it
+        stale = EtsyConnection.load()
+        EtsyConnection.objects.filter(pk=stale.pk).update(backfill_from="2024-06-01")
+        self.assertTrue(sync.run(client(stale, FakeEtsy())).ok)
+        self.assertEqual(str(EtsyConnection.load().backfill_from), "2024-06-01")
+        # The same date again doesn't re-pull; the checkbox does
+        self.client.post(reverse("etsy_settings"), {"pull_since": "2025-01-01", "sync_every_minutes": "60"})
+        EtsyConnection.objects.update(backfill_from=None)
+        self.client.post(reverse("etsy_settings"), {"pull_since": "2026-06-01", "sync_every_minutes": "60"})
+        self.assertIsNone(EtsyConnection.load().backfill_from)
+        self.client.post(reverse("etsy_settings"), {"pull_since": "2026-06-01", "sync_every_minutes": "60", "repull": "on"})
+        self.assertEqual(str(EtsyConnection.load().backfill_from), "2026-06-01")
+
     def test_canceled_and_missing_payments_dont_stop_the_sync(self):
         canceled = {**RECEIPT, "receipt_id": 3500000002, "status": "Canceled",
                     "transactions": [{**RECEIPT["transactions"][0], "transaction_id": 9002}]}
@@ -282,7 +309,9 @@ class AnalysisTests(TempData):
         # 12 + 3.99 − 2 − 0.5 − 0.3 − 4 − 1.04 − 0.40 − 0.76
         self.assertEqual(res.profit, D("6.99"))
         self.assertEqual(res.fees, D("-2.20"))
-        self.assertEqual(res.revenue, D("15.99"))
+        # Shipping is kept apart: revenue is item sales, and shipping net = 3.99 charged − 4.00 label
+        self.assertEqual((res.revenue, res.shipping_net, res.product_profit), (D("12.00"), D("-0.01"), D("7.00")))
+        self.assertEqual(round(res.margin, 4), D("0.5833"))
         self.assertEqual(res.flags, [])
 
     def test_owner_link_beats_auto_and_estimates_without_ledger(self):
@@ -291,7 +320,9 @@ class AnalysisTests(TempData):
         res = analysis.Analyzer().order(Receipt.objects.get())
         self.assertEqual((res.items[0].variant, res.items[0].how), (self.small, "linked"))
         lines = {ln.label: ln.amount for ln in res.breakdown.lines}
-        self.assertEqual(lines["Etsy transaction fee"], D("-1.04"))            # 6.5% of 15.99
+        self.assertEqual(lines["Etsy transaction fee"], D("-0.78"))            # 6.5% of the 12.00 in items
+        self.assertEqual(lines["Etsy transaction fee on shipping"], D("-0.26"))  # 6.5% of 3.99, in shipping net
+        self.assertEqual(res.shipping_net, D("-0.27"))                         # 3.99 − 4.00 − 0.26
         self.assertEqual(lines["Listing renewal"], D("-0.40"))                 # 2 sold
         self.assertIn("fees estimated", res.flags)
 

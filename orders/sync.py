@@ -185,6 +185,10 @@ def run(client: Client | None = None, trigger="schedule") -> SyncRun:
             start = datetime.combine(conn.pull_since, datetime.min.time(), tzinfo=UTC)
         else:
             start = now - FIRST_PULL
+        backfill = None
+        if conn.backfill_from:               # the owner moved "Pull orders from" earlier, or asked for a re-pull
+            backfill = datetime.combine(conn.backfill_from, datetime.min.time(), tzinfo=UTC)
+            start = min(start, backfill)
         changed = []
         for r in client.get_all("shops/{shop_id}/receipts", {
                 "min_last_modified": int(start.timestamp()), "sort_on": "updated", "sort_order": "asc"}):
@@ -226,6 +230,8 @@ def run(client: Client | None = None, trigger="schedule") -> SyncRun:
         #    permission problem here doesn't stop orders from coming in.
         try:
             lstart = (conn.ledger_synced_to - OVERLAP) if conn.ledger_synced_to else start
+            if backfill:
+                lstart = min(lstart, backfill)
             while lstart < now:
                 lend = min(lstart + LEDGER_WINDOW, now)
                 for e in client.get_all("shops/{shop_id}/payment-account/ledger-entries", {
@@ -257,6 +263,9 @@ def run(client: Client | None = None, trigger="schedule") -> SyncRun:
 
         conn.receipts_synced_to = now
         conn.save(update_fields=["receipts_synced_to", "ledger_synced_to"])
+        if conn.backfill_from:               # done; clear it unless a newer request came in meanwhile
+            EtsyConnection.objects.filter(pk=conn.pk, backfill_from=conn.backfill_from).update(backfill_from=None)
+            notes.append(f"Backfilled orders from {conn.backfill_from:%b %-d, %Y}.")
         result.ok = True
     except EtsyError as e:
         notes.insert(0, str(e))

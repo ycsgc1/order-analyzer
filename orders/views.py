@@ -1,5 +1,5 @@
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 
 from django.conf import settings
 from django.contrib import messages
@@ -46,13 +46,7 @@ def orders(request):
         qs = qs[:200]
     results = analysis.Analyzer().orders(qs)
     counted = [r for r in results if r.counted]
-    totals = {
-        "count": len(counted), "canceled": len(results) - len(counted),
-        "revenue": sum((r.revenue for r in counted), analysis.ZERO),
-        "profit": sum((r.profit for r in counted), analysis.ZERO),
-        "fees": sum((r.fees for r in counted), analysis.ZERO),
-    }
-    totals["margin"] = totals["profit"] / totals["revenue"] if totals["revenue"] else None
+    totals = analysis.totals(results)
     months = sorted({r.created.astimezone(timezone.get_current_timezone()).strftime("%Y-%m")
                      for r in Receipt.objects.only("created")}, reverse=True)
     return render(request, "orders/orders.html", {
@@ -157,6 +151,7 @@ def etsy(request):
         "variant_choices": variant_choices(), "links": ItemLink.objects.select_related("variant__product"),
         "ledger_types": ledger_types, "ledger_recent": LedgerEntry.objects.all()[:40],
         "receipt_count": Receipt.objects.count(), "listing_titles": dict(Listing.objects.values_list("listing_id", "title")),
+        "oldest_order": Receipt.objects.order_by("created").values_list("created", flat=True).first(),
     })
 
 
@@ -179,15 +174,22 @@ def etsy_settings(request):
     conn = EtsyConnection.load()
     raw = request.POST.get("pull_since", "").strip()
     try:
-        conn.pull_since = date.fromisoformat(raw) if raw else None
-        conn.sync_every_minutes = max(15, int(request.POST.get("sync_every_minutes") or 60))
+        since = date.fromisoformat(raw) if raw else None
+        every = max(15, int(request.POST.get("sync_every_minutes") or 60))
     except ValueError:
         messages.error(request, "That date or interval didn't read right.")
         return redirect("etsy")
-    if request.POST.get("repull"):
-        conn.receipts_synced_to = conn.ledger_synced_to = None
-    conn.save()
-    messages.success(request, "Saved." + (" The next sync pulls everything from that date again." if request.POST.get("repull") else ""))
+    oldest = Receipt.objects.order_by("created").values_list("created", flat=True).first()
+    earlier = since and (oldest is None or since < timezone.localtime(oldest).date())
+    fields = {"pull_since": since, "sync_every_minutes": every}
+    msg = "Saved."
+    if earlier or request.POST.get("repull"):
+        # Queue a backfill. It's its own field, so a sync that's running now can't overwrite it.
+        start = since or (timezone.localdate() - timedelta(days=90))
+        fields.update(backfill_from=start, sync_requested=True)
+        msg += f" Pulling every order from {start:%b %-d, %Y}; it starts within a minute."
+    EtsyConnection.objects.filter(pk=conn.pk).update(**fields)   # only these fields: never clobber sign-in tokens
+    messages.success(request, msg)
     return redirect("etsy")
 
 
