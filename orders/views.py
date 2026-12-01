@@ -11,7 +11,7 @@ from django.views.decorators.http import require_POST
 
 from costing.models import Package, Product, Variant
 
-from . import analysis, ledger, pirateship
+from . import analysis, ledger, periods, pirateship
 from .etsy import Client, EtsyError
 from .models import (EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Receipt, ReceiptItem, Shipment,
                      SyncRun)
@@ -25,32 +25,15 @@ def variant_choices():
     return [(p, list(p.variants.all())) for p in Product.objects.prefetch_related("variants")]
 
 
-def month_bounds(value: str | None):
-    try:
-        y, m = (int(x) for x in (value or "").split("-"))
-        start = date(y, m, 1)
-    except ValueError:
-        return None, None
-    end = date(y + (m == 12), m % 12 + 1, 1)
-    return start, end
-
-
 # ---------------------------------------------------------------- orders
 def orders(request):
-    month = request.GET.get("month") or ""
-    qs = analysis.receipts_qs()
-    start, end = month_bounds(month)
-    if start:
-        qs = qs.filter(created__date__gte=start, created__date__lt=end)
-    else:
-        qs = qs[:200]
+    g = request.GET
+    qs, label, period, n = periods.select(analysis.receipts_qs(), g.get("period", ""), g.get("start"), g.get("end"),
+                                          g.get("n"), g.get("month", ""))
     results = analysis.Analyzer().orders(qs)
-    counted = [r for r in results if r.counted]
-    totals = analysis.totals(results)
-    months = sorted({r.created.astimezone(timezone.get_current_timezone()).strftime("%Y-%m")
-                     for r in Receipt.objects.only("created")}, reverse=True)
     return render(request, "orders/orders.html", {
-        "results": results, "totals": totals, "month": month, "months": months,
+        "results": results, "totals": analysis.totals(results), "range_label": label, "period": period,
+        "periods": periods.PERIODS, "n": n or 100, "start": g.get("start", ""), "end": g.get("end", ""),
         "conn": EtsyConnection.load(), "unlinked": sum(1 for r in results if "item not linked" in r.flags),
     })
 

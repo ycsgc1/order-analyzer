@@ -36,9 +36,12 @@ class CalcTests(TestCase):
         # 14 − 2 − 0.50 − 0.30 − 4.50 − 0.91 transaction − (0.42 + 0.25) processing − 0.20 listing
         self.assertEqual(b.profit, D("4.92"))
         self.assertTrue(b.complete)
-        # Shipping kept apart: 4 charged − 4.50 label − 0.26 fee on shipping; margin on the 10 item price only
-        self.assertEqual((b.shipping_net, b.product_profit, b.revenue), (D("-0.76"), D("5.68"), D("10")))
-        self.assertEqual(b.margin, D("0.568"))
+        # Shipping kept apart: 4 charged − 4.50 label; Etsy's fee on shipping is a product cost
+        self.assertEqual((b.shipping_net, b.product_profit, b.revenue), (D("-0.50"), D("5.42"), D("10")))
+        self.assertEqual(b.margin, D("0.542"))
+        # Free shipping: the label comes out of the product margin
+        free = calc.order_profit(D("10"), D("0"), self.cost("2"), kit, pkg, "Mailer", D("4.50"), self.rates)
+        self.assertEqual((free.shipping_net, free.product_profit), (D("0"), free.profit))
 
     def test_offsite_ads_cap_and_share_save(self):
         r = calc.Rates(offsite_ads_on=True, offsite_ads_cap=D("1"), share_save_on=True)

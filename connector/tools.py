@@ -21,7 +21,7 @@ from django.db.models import Count, Max, Sum
 from costing import calc, engine, photos
 from costing.models import (KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow, ShopSettings,
                             Supply, Variant)
-from orders import analysis, ledger, pirateship
+from orders import analysis, ledger, periods, pirateship
 from orders.models import (EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Receipt, ReceiptItem,
                            Shipment, SyncRun)
 
@@ -138,7 +138,8 @@ def order_row(o: analysis.OrderResult):
             "item_sales": money(o.revenue), "etsy_fees": money(o.fees), "product_profit": money(o.product_profit),
             "margin": None if o.margin is None else f"{o.margin * 100:.1f}%",
             "shipping_charged": money(o.shipping_charged), "shipping_net": money(o.shipping_net),
-            "total_profit": money(o.profit),
+            "total_profit": money(o.profit), "free_shipping": o.free_shipping,
+            "label_estimated": o.label_estimated,
             "package": o.package.name if o.package else None,
             "package_how": o.package_how or None, "notes": o.flags}
 
@@ -269,30 +270,31 @@ def get_packaging(args, key):
                          for p in ctx.packages.values()]}
 
 
-@tool("list_orders", "Etsy orders with item sales, Etsy fees, product profit and margin (on item sales), shipping "
-      "net (shipping charged − labels − Etsy's fee on shipping), total profit, and notes (e.g. fees estimated). "
-      "Newest first.",
-      {"month": {"type": "string", "description": "YYYY-MM; omit for the newest orders"},
-       "limit": {"type": "integer", "description": "default 50, max 500"}})
+@tool("list_orders", "Etsy orders with item sales, Etsy fees, product profit and margin (on item sales; every "
+      "Etsy fee, including its cut of shipping, is a product cost), shipping net (shipping the buyer paid minus the "
+      "label; on free-shipping orders the label is a product cost instead), total profit and notes. Newest first. "
+      "Windows match Etsy's order views: period = today, yesterday, last7, last30, this_month, this_year, "
+      "last_year, all, last_n (with n), or custom (start/end YYYY-MM-DD). Default last30.",
+      {"period": {"type": "string", "enum": [k for k, _ in periods.PERIODS]},
+       "start": {"type": "string", "description": "YYYY-MM-DD (custom)"},
+       "end": {"type": "string", "description": "YYYY-MM-DD (custom, inclusive)"},
+       "n": {"type": "integer", "description": "for last_n (default 100)"},
+       "month": {"type": "string", "description": "YYYY-MM, same as custom with that month"},
+       "limit": {"type": "integer", "description": "cap on orders listed (default 500, max 5000)"}})
 def list_orders(args, key):
-    qs = analysis.receipts_qs()
-    if args.get("month"):
-        try:
-            y, m = (int(x) for x in args["month"].split("-"))
-            start = date(y, m, 1)
-        except ValueError:
-            raise ToolError("month must look like 2026-11")
-        qs = qs.filter(created__date__gte=start, created__date__lt=date(y + (m == 12), m % 12 + 1, 1))
-    limit = max(1, min(int(args.get("limit") or 50), 500))
-    results = analysis.Analyzer().orders(qs[:limit])
+    qs, label, _period, _n = periods.select(analysis.receipts_qs(), args.get("period") or "", args.get("start"),
+                                            args.get("end"), args.get("n"), args.get("month") or "")
+    limit = max(1, min(int(args.get("limit") or 500), 5000))
+    results = analysis.Analyzer().orders(list(qs[:limit]))
     t = analysis.totals(results)
-    return {"count": t["count"], "canceled": t["canceled"], "item_sales": money(t["revenue"]),
+    return {"window": label, "count": t["count"], "canceled": t["canceled"], "item_sales": money(t["revenue"]),
             "etsy_fees": money(t["fees"]), "product_profit": money(t["product_profit"]),
             "margin": None if t["margin"] is None else f"{t['margin'] * 100:.1f}%",
             "shipping_charged": money(t["shipping_charged"]), "shipping_net": money(t["shipping_net"]),
-            "total_profit": money(t["profit"]),
-            "note": "Margin is product profit over item sales. Shipping net = shipping charged − labels − "
-                    "Etsy's fee on shipping, kept apart; total_profit = product_profit + shipping_net.",
+            "total_profit": money(t["profit"]), "free_shipping_orders": t["free_shipping"],
+            "labels_estimated": t["labels_estimated"],
+            "note": "Margin is product profit over item sales. Shipping net = shipping the buyer paid − its label; "
+                    "free-shipping labels are product costs. total_profit = product_profit + shipping_net.",
             "orders": [order_row(o) for o in results]}
 
 

@@ -45,6 +45,8 @@ class OrderResult:
     auto_package: Package | None = None   # the automatic pick: the largest of its items' packages
     package_how: str = ""             # "chosen" (owner), "pirate_ship" (the label's saved package), "auto", or ""
     labels: list = field(default_factory=list)   # Pirate Ship labels matched to this order (refunded ones too)
+    free_shipping: bool = False       # the buyer paid nothing for shipping: the label is a product cost
+    label_estimated: bool = False     # no actual label (Pirate Ship or Etsy) matched: a typical cost is used
 
     @property
     def profit(self):
@@ -158,7 +160,12 @@ class Analyzer:
         if receipt.discount:
             detail += f" − discount {calc.money(receipt.discount)}"
         b.lines.append(calc.Line("Items", subtotal, detail))
-        b.lines.append(calc.Line("Shipping charged", shipping, "what the buyer paid for shipping", group="shipping"))
+        free = shipping == 0
+        ship_group = "" if free else "shipping"     # free shipping: the label comes out of the product margin
+        if free:
+            b.lines.append(calc.Line("Shipping charged", ZERO, "free shipping: the label is a product cost"))
+        else:
+            b.lines.append(calc.Line("Shipping charged", shipping, "what the buyer paid for shipping", group="shipping"))
         if gift:
             b.lines.append(calc.Line("Gift wrap", gift))
         if receipt.refunded:
@@ -206,24 +213,34 @@ class Analyzer:
             else:
                 why = "estimate"
             b.lines.append(calc.Line("Packaging", -pkg.breakdown.total, f"{pkg.name} ({why})"))
-        if labels:
-            n = len(labels)
-            b.lines.append(calc.Line("Shipping label", -sum((sh.cost for sh in labels), ZERO),
-                                     "actual, from Pirate Ship" + (f" ({n} labels)" if n > 1 else ""), group="shipping"))
+        etsy_labels = [e for e in receipt.ledger.all()
+                       if e.amount is not None and ledger.classify(e.ledger_type)[0] == ledger.LABEL]
+        label_estimated = False
+        if labels or etsy_labels:
+            sources = []
+            if labels:
+                sources.append("Pirate Ship" + (f" ({len(labels)} labels)" if len(labels) > 1 else ""))
+            if etsy_labels:
+                sources.append("bought on Etsy")
+            cost = sum((sh.cost for sh in labels), ZERO) - sum((e.amount for e in etsy_labels), ZERO)
+            b.lines.append(calc.Line("Shipping label", -cost, "actual, " + " + ".join(sources), group=ship_group))
         elif pkg is None:
-            b.lines.append(calc.Line("Shipping label", None, "estimate needs a package", group="shipping"))
+            label_estimated = True
+            b.lines.append(calc.Line("Shipping label", None, "estimate needs a package", group=ship_group))
         elif pkg.label_cost is None:
-            b.lines.append(calc.Line("Shipping label", None, f"label cost not set on {pkg.name}", group="shipping"))
+            label_estimated = True
+            b.lines.append(calc.Line("Shipping label", None, f"label cost not set on {pkg.name}", group=ship_group))
             flags.append("no label cost")
         else:
+            label_estimated = True
             b.lines.append(calc.Line("Shipping label", -pkg.label_cost,
-                                     f"typical label for {pkg.name} (estimate: no Pirate Ship label matched)",
-                                     group="shipping"))
+                                     f"estimate: typical label for {pkg.name} (no actual label matched)",
+                                     group=ship_group))
 
         # Etsy's fees. Actual where the ledger has entries tied to this order (refunds of fees net
         # against them), estimated from Settings where it doesn't. Processing comes from the payment.
         base = subtotal + shipping + gift
-        groups, unknown, shipping_labels = {}, [], set()
+        groups, unknown = {}, []
         for e in receipt.ledger.all():
             if e.amount is None:
                 continue
@@ -235,12 +252,9 @@ class Analyzer:
                 continue
             total, n = groups.get(label, (ZERO, 0))
             groups[label] = (total + e.amount, n + 1)
-            if (e.ledger_type or "").startswith("shipping_transaction"):
-                shipping_labels.add(label)
         fee_lines = []
-        for label, (total, n) in groups.items():
-            fee_lines.append(calc.Line(label, total, "actual, from Etsy's ledger" + (f" ({n} entries)" if n > 1 else ""),
-                                       group="shipping" if label in shipping_labels else ""))
+        for label, (total, n) in groups.items():     # all of Etsy's fees, including its cut of shipping, are product costs
+            fee_lines.append(calc.Line(label, total, "actual, from Etsy's ledger" + (f" ({n} entries)" if n > 1 else "")))
         line_count = sum(1 for _ in items) or 1
         if groups:
             if "Listing renewal" not in groups:
@@ -253,7 +267,7 @@ class Analyzer:
             if shipping:
                 fee_lines.append(calc.Line("Etsy transaction fee on shipping",
                                            -calc.cents(shipping * calc.pct(rates.transaction_pct)),
-                                           f"estimate: {calc.num(rates.transaction_pct)}% of shipping", group="shipping"))
+                                           f"estimate: {calc.num(rates.transaction_pct)}% of shipping"))
             qty = sum(ir.item.quantity for ir in items) or 1
             fee_lines.append(calc.Line("Listing renewal", -calc.cents(rates.listing_fee * qty),
                                        f"estimate: {calc.money(rates.listing_fee)} × {qty} sold"))
@@ -273,7 +287,8 @@ class Analyzer:
         b.lines += fee_lines
         fees = sum((ln.amount for ln in fee_lines), ZERO)
         return OrderResult(receipt, items, b, flags, fees_actual=bool(groups) or processing is not None, fees=fees,
-                           package=pkg, auto_package=auto, package_how=how, labels=all_labels)
+                           package=pkg, auto_package=auto, package_how=how, labels=all_labels,
+                           free_shipping=free, label_estimated=label_estimated)
 
     def orders(self, receipts) -> list[OrderResult]:
         return [self.order(r) for r in receipts]
@@ -285,6 +300,8 @@ def totals(results: list[OrderResult]) -> dict:
     t = {"count": len(counted), "canceled": len(results) - len(counted)}
     for k in ("revenue", "fees", "product_profit", "shipping_charged", "shipping_net", "profit"):
         t[k] = sum((getattr(r, k) for r in counted), ZERO)
+    t["free_shipping"] = sum(1 for r in counted if r.free_shipping)
+    t["labels_estimated"] = sum(1 for r in counted if r.label_estimated)
     t["margin"] = t["product_profit"] / t["revenue"] if t["revenue"] else None
     return t
 

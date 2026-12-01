@@ -237,3 +237,8 @@ pre.copy { background: var(--surface); border: 1px solid var(--line); border-rad
 .data tr.uncounted td.strong { font-weight: 400; }
 
 .breakdown tr.subtotal th { border-top: 1px solid var(--line); padding-top: .4rem; }
+.period-form { display: flex; flex-wrap: wrap; gap: .4rem .6rem; align-items: center; }
+.period-form label { display: inline-flex; align-items: center; gap: .3rem; }
+.period-form input[type=date] { width: auto; }
+.period-form .w-num { width: 5.5rem; }
+.range-label { margin: .2rem 0 .6rem; }

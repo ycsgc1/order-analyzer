@@ -321,8 +321,9 @@ class AnalysisTests(TempData):
         self.assertEqual((res.items[0].variant, res.items[0].how), (self.small, "linked"))
         lines = {ln.label: ln.amount for ln in res.breakdown.lines}
         self.assertEqual(lines["Etsy transaction fee"], D("-0.78"))            # 6.5% of the 12.00 in items
-        self.assertEqual(lines["Etsy transaction fee on shipping"], D("-0.26"))  # 6.5% of 3.99, in shipping net
-        self.assertEqual(res.shipping_net, D("-0.27"))                         # 3.99 − 4.00 − 0.26
+        self.assertEqual(lines["Etsy transaction fee on shipping"], D("-0.26"))  # 6.5% of 3.99: a product cost
+        self.assertEqual(res.shipping_net, D("-0.01"))                         # 3.99 paid − 4.00 label
+        self.assertTrue(res.label_estimated)
         self.assertEqual(lines["Listing renewal"], D("-0.40"))                 # 2 sold
         self.assertIn("fees estimated", res.flags)
 
@@ -368,7 +369,7 @@ class AnalysisTests(TempData):
         res = analysis.Analyzer().order(Receipt.objects.get())
         self.assertFalse(res.counted)
         self.assertEqual((res.profit, res.flags), (D("0"), ["canceled"]))
-        page = self.client.get(reverse("orders"))
+        page = self.client.get(reverse("orders") + "?period=all")
         self.assertEqual(page.context["totals"]["count"], 0)
         self.assertEqual(page.context["totals"]["canceled"], 1)
 
@@ -449,6 +450,61 @@ class ViewTests(AnalysisTests):
         self.assertNotIn("refresh-1", blob)
 
 
+class ShippingAndWindowTests(AnalysisTests):
+    def test_free_shipping_label_is_a_product_cost(self):
+        Receipt.objects.filter(pk=RECEIPT["receipt_id"]).update(shipping=D("0"))
+        res = analysis.Analyzer().order(Receipt.objects.get())
+        lines = {ln.label: ln for ln in res.breakdown.lines}
+        self.assertTrue(res.free_shipping)
+        self.assertEqual((lines["Shipping label"].amount, lines["Shipping label"].group), (D("-4.00"), ""))
+        self.assertEqual(res.shipping_net, D("0"))
+        self.assertEqual(res.product_profit, res.profit)                    # all of it hits the margin
+        page = self.client.get(reverse("orders") + "?period=all")
+        self.assertContains(page, "free shipping")
+
+    def test_etsy_bought_label_is_tied_by_ship_time_and_counts_as_actual(self):
+        ship_time = RECEIPT["created_timestamp"] + 3600
+        sync.save_receipt(dict(RECEIPT, shipments=[{"tracking_code": "9400111", "shipment_notification_timestamp": ship_time}]))
+        for entry_id, typ, amount, ts in ((50, "shipping_labels", -512, ship_time - 20), (51, "shipping_label_insurance", -270, ship_time + 900)):
+            sync.save_ledger({"entry_id": entry_id, "ledger_id": 9, "amount": amount, "currency": "USD", "description": typ,
+                              "ledger_type": typ, "reference_type": "shipping_label", "reference_id": 777,
+                              "created_timestamp": ts})
+        self.assertEqual(sync.link_etsy_labels(), 2)
+        res = analysis.Analyzer().order(Receipt.objects.get())
+        lines = {ln.label: (ln.amount, ln.detail) for ln in res.breakdown.lines}
+        self.assertEqual(lines["Shipping label"], (D("-7.82"), "actual, bought on Etsy"))   # label + insurance
+        self.assertFalse(res.label_estimated)
+        self.assertNotIn("unknown ledger type", res.flags)
+
+    def test_share_and_save_and_transfers_are_classified(self):
+        from . import ledger
+        self.assertEqual(ledger.classify("SELLER_DRIVEN_TRAFFIC_CREDIT")[:2], (ledger.ORDER_FEE, "Share & Save credit"))
+        self.assertEqual(ledger.classify("sdt_credit_reversal")[0], ledger.ORDER_FEE)
+        self.assertEqual(ledger.classify("RECOUP")[0], ledger.NOT_A_FEE)
+        self.assertEqual(ledger.classify("billing_payment")[0], ledger.NOT_A_FEE)
+        self.assertEqual(ledger.classify("shipping_labels")[0], ledger.LABEL)
+
+    def test_windows_match_etsy(self):
+        from datetime import date
+        from . import periods
+        today = date(2026, 12, 1)
+        r = lambda p, **kw: periods.date_range(p, today=today, **kw)
+        self.assertEqual(r("today"), (today, today))
+        self.assertEqual(r("yesterday"), (date(2026, 11, 30), date(2026, 11, 30)))
+        self.assertEqual(r("last7"), (date(2026, 11, 25), today))
+        self.assertEqual(r("last30"), (date(2026, 11, 2), today))
+        self.assertEqual(r("this_month"), (date(2026, 12, 1), today))
+        self.assertEqual(r("this_year"), (date(2026, 1, 1), today))
+        self.assertEqual(r("last_year"), (date(2025, 1, 1), date(2025, 12, 31)))
+        self.assertEqual(r("all"), (None, None))
+        created = timezone.localtime(Receipt.objects.get().created).date()
+        for q, count in ((f"?period=custom&start={created}&end={created}", 1), ("?period=custom&start=2099-01-01", 0),
+                         ("?period=last_n&n=1", 1), (f"?month={created:%Y-%m}", 1), ("?period=today", 0), ("?period=bogus", 0)):
+            page = self.client.get(reverse("orders") + q)
+            self.assertEqual(page.context["totals"]["count"], count, q)
+        self.assertEqual(self.client.get(reverse("orders")).context["period"], "last30")
+
+
 class PhotoAndPackageViewTests(AnalysisTests):
     def test_listing_photos_show_on_products_orders_and_unlinked(self):
         sync.save_listing(LISTING)
@@ -456,7 +512,7 @@ class PhotoAndPackageViewTests(AnalysisTests):
         r = Receipt.objects.get()
         self.assertContains(self.client.get(reverse("products")), thumb)
         self.assertContains(self.client.get(reverse("product", args=[self.product.pk])), full)
-        self.assertContains(self.client.get(reverse("orders")), thumb)
+        self.assertContains(self.client.get(reverse("orders") + "?period=all"), thumb)
         self.assertContains(self.client.get(reverse("order", args=[r.pk])), thumb)
         self.product.listing_id = None                                         # now unlinked: shows on the Etsy page
         self.product.save()
@@ -536,7 +592,8 @@ class PirateShipTests(AnalysisTests):
         pirateship.import_file(PS_CSV, "shipments.csv")
         res = analysis.Analyzer().order(Receipt.objects.get())
         lines = {ln.label: (ln.amount, ln.detail) for ln in res.breakdown.lines}
-        self.assertEqual(lines["Shipping label"], (D("-5.52"), "actual, from Pirate Ship"))   # the refund isn't counted
+        self.assertEqual(lines["Shipping label"], (D("-5.52"), "actual, Pirate Ship"))   # the refund isn't counted
+        self.assertFalse(res.label_estimated)
         self.assertEqual(lines["Packaging"], (D("-0.30"), "Mailer (from the Pirate Ship label)"))
         self.assertEqual((res.package_how, len(res.labels)), ("pirate_ship", 2))
         self.assertNotIn("no package", res.flags)

@@ -53,9 +53,14 @@ Share & Save switches for the Products numbers.
     packages (by size rank, then cost). The label is the **actual Pirate Ship cost** when a label
     is matched to the order (refunded labels don't count), otherwise the package's typical label
     cost.
-- **Shipping is kept apart** (owner's choice): **margin is product profit over item sales**.
-  *Shipping net* = shipping charged − labels − Etsy's fee on shipping, shown on its own;
-  *total profit* = product profit + shipping net. Packaging stays a product cost.
+- **Shipping is kept apart** (owner's choice): **margin is product profit over item sales**, and every
+  Etsy fee (including its cut of the shipping money) is a product cost. *Shipping net* = shipping
+  the buyer paid − its label. On **free-shipping** orders the label is a product cost and there's no
+  shipping net. A label is *actual* when a Pirate Ship label or an Etsy-bought label is matched,
+  otherwise the package's typical cost, marked with *. *Total profit* = product profit + shipping
+  net. Packaging stays a product cost.
+- **Orders page windows** match Etsy's order views (Today, Yesterday, Last 7/30 days, This month,
+  This year, Last year, All time), plus the last N orders and custom dates; shop time zone.
 - **Pirate Ship:** import the shipment-history export (Reports → View All Shipments → Export,
   CSV or XLSX) on the Pirate Ship page. Labels match orders by tracking number (Pirate Ship sends
   it to Etsy), else by recipient and date. Names, emails and addresses aren't kept; only a one-way

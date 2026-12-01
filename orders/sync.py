@@ -6,6 +6,7 @@ you like: everything is upserted by Etsy's own ids.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -146,6 +147,44 @@ def link_renewals() -> int:
     return linked
 
 
+LABEL_TYPES = set(ledger.LABELS) | {t + "_refund" for t in ledger.LABELS}
+LABEL_WINDOW = timedelta(days=1)
+
+
+def link_etsy_labels() -> int:
+    """Labels bought on Etsy point at the label, not the order. Buying one marks the order shipped,
+    so tie each to the order whose shipment was recorded closest in time (within a day), one label
+    per shipment. Insurance and refunds follow the label with the same reference id."""
+    pending = list(LedgerEntry.objects.filter(receipt__isnull=True, ledger_type__in=LABEL_TYPES).order_by("created"))
+    if not pending:
+        return 0
+    shipped, per_receipt = [], Counter()
+    for rid, raw in Receipt.objects.values_list("receipt_id", "raw"):
+        for sh in (raw or {}).get("shipments") or []:
+            ts = stamp(sh.get("shipment_notification_timestamp"))
+            if ts:
+                shipped.append((ts, rid))
+                per_receipt[rid] += 1
+    tied = LedgerEntry.objects.filter(ledger_type__in=LABEL_TYPES).exclude(receipt=None)
+    by_ref = {ref: rid for ref, rid in tied.exclude(reference_id=None).values_list("reference_id", "receipt_id")}
+    used = Counter(tied.filter(ledger_type__in=("shipping_labels", "shipping_label")).values_list("receipt_id", flat=True))
+    plain = [e for e in pending if e.ledger_type in ("shipping_labels", "shipping_label")]
+    linked = 0
+    for e in plain + [e for e in pending if e not in plain]:
+        rid = by_ref.get(e.reference_id) if e.reference_id else None
+        if rid is None:
+            near = sorted((abs(ts - e.created), r) for ts, r in shipped if abs(ts - e.created) <= LABEL_WINDOW)
+            rid = next((r for _d, r in near if used[r] < per_receipt[r]), None)
+            if rid is not None and e in plain:
+                used[rid] += 1
+        if rid is not None:
+            LedgerEntry.objects.filter(pk=e.pk).update(receipt_id=rid)
+            if e.reference_id:
+                by_ref[e.reference_id] = rid
+            linked += 1
+    return linked
+
+
 def main_image(li: dict) -> dict | None:
     """The listing's first photo (lowest rank), from `includes=Images`."""
     images = [i for i in (li.get("images") or []) if isinstance(i, dict)]
@@ -240,6 +279,7 @@ def run(client: Client | None = None, trigger="schedule") -> SyncRun:
                     result.ledger += 1
                 lstart = lend
             link_renewals()
+            link_etsy_labels()
             conn.ledger_synced_to = now
         except EtsyError as e:
             notes.append(f"Ledger (fees) not pulled: {e}")

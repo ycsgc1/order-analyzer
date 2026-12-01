@@ -6,18 +6,23 @@
   <div>
     <h1>Orders</h1>
     <p class="lede">Real Etsy orders: money in and Etsy's fees from Etsy, costs from your recipes, kit and packaging.
-      Shipping is kept apart: margin is product profit on item sales, and <em>shipping net</em> is what buyers paid for shipping minus labels and Etsy's fee on it.
+      Margin is product profit on item sales; every Etsy fee (including its cut of shipping) is a product cost.
+      <em>Shipping net</em> is what the buyer paid for shipping minus the label. On <em>free shipping</em> orders the label is a product cost.
+      <strong>*</strong> = label cost estimated (no Pirate Ship or Etsy label matched).
       Fees are <strong>actual</strong> where Etsy's records are in, otherwise estimated from Settings.</p>
   </div>
-  <form method="get" class="row-actions">
-    <label for="month" class="muted">Month</label>
-    <select id="month" name="month" data-autosubmit>
-      <option value="">Latest 200</option>
-      {% for m in months %}<option value="{{ m }}" {% if m == month %}selected{% endif %}>{{ m }}</option>{% endfor %}
+  <form method="get" class="period-form">
+    <label class="muted" for="period">Show</label>
+    <select id="period" name="period">
+      {% for key, label in periods %}<option value="{{ key }}" {% if key == period %}selected{% endif %}>{{ label }}</option>{% endfor %}
     </select>
-    <noscript><button class="btn small">Show</button></noscript>
+    <label class="period-n">N <input type="number" name="n" min="1" max="5000" value="{{ n }}" class="w-num"></label>
+    <label class="period-dates">From <input type="date" name="start" value="{{ start }}"></label>
+    <label class="period-dates">to <input type="date" name="end" value="{{ end }}"></label>
+    <button class="btn small">Show</button>
   </form>
 </div>
+<p class="range-label"><strong>{{ range_label }}</strong> · {{ totals.count }} order{{ totals.count|pluralize }}</p>
 
 {% if not conn.connected %}
 <p class="msg warning">Not connected to Etsy yet, so no orders come in. <a href="{% url 'etsy' %}">Connect on the Etsy page</a>.</p>
@@ -32,7 +37,7 @@
   <div><span>Etsy fees</span><strong>{{ totals.fees|money }}</strong></div>
   <div><span>Product profit</span><strong class="{% if totals.product_profit < 0 %}neg{% endif %}">{{ totals.product_profit|money }}</strong></div>
   <div><span>Margin</span><strong>{{ totals.margin|pct }}</strong></div>
-  <div><span>Shipping net</span><strong class="{% if totals.shipping_net < 0 %}neg{% endif %}">{{ totals.shipping_net|money }}</strong><span class="muted">of {{ totals.shipping_charged|money }} charged</span></div>
+  <div><span>Shipping net</span><strong class="{% if totals.shipping_net < 0 %}neg{% endif %}">{{ totals.shipping_net|money }}{% if totals.labels_estimated %}*{% endif %}</strong><span class="muted">of {{ totals.shipping_charged|money }} paid by buyers{% if totals.free_shipping %} · {{ totals.free_shipping }} free-shipping order{{ totals.free_shipping|pluralize }}{% endif %}</span></div>
   <div><span>Total profit</span><strong class="{% if totals.profit < 0 %}neg{% endif %}">{{ totals.profit|money }}</strong></div>
 </div>
 
@@ -62,7 +67,7 @@
       <td class="n" data-v="{{ r.fees|sortkey }}">{{ r.fees|money }}</td>
       <td class="n strong {% if r.product_profit < 0 %}neg{% endif %}" data-v="{{ r.product_profit|sortkey }}">{{ r.product_profit|money }}</td>
       <td class="n" data-v="{{ r.margin|sortkey }}">{{ r.margin|pct }}</td>
-      <td class="n {% if r.shipping_net < 0 %}neg{% endif %}" data-v="{{ r.shipping_net|sortkey }}">{{ r.shipping_net|money }}</td>
+      <td class="n {% if r.shipping_net < 0 %}neg{% endif %}" data-v="{% if r.free_shipping %}{% else %}{{ r.shipping_net|sortkey }}{% endif %}">{% if r.free_shipping %}<span class="badge" title="The buyer paid no shipping: the label is counted in product profit">free shipping</span>{% if r.label_estimated %}<span title="Label cost is an estimate">*</span>{% endif %}{% else %}{{ r.shipping_net|money }}{% if r.label_estimated %}<span title="Label cost is an estimate: no actual label matched">*</span>{% endif %}{% endif %}</td>
       <td class="n" data-v="{{ r.profit|sortkey }}">{{ r.profit|money }}</td>
       <td data-v="{{ r.flags|length }}">{% for f in r.flags %}<span class="badge warn">{{ f }}</span> {% empty %}<span class="ok">✓</span>{% endfor %}{% if r.receipt.status|lower == "fully refunded" %} <span class="badge">{{ r.receipt.status }}</span>{% endif %}</td>
     </tr>

@@ -14,23 +14,23 @@
 <div class="cards">
   <article class="card">
     <h2>Product profit <span class="card-total {% if r.product_profit < 0 %}neg{% endif %}">{{ r.product_profit|money }}</span></h2>
-    <p class="card-sub">{{ r.margin|pct }} of {{ r.revenue|money }} in item sales. Shipping is kept apart below. Sales tax ({{ receipt.tax|money }}) isn't counted: Etsy passes it to the state.</p>
+    <p class="card-sub">{{ r.margin|pct }} of {{ r.revenue|money }} in item sales.{% if r.free_shipping %} <strong>Free shipping:</strong> the label is a product cost.{% else %} Shipping the buyer paid for, and its label, are kept apart below.{% endif %}{% if r.label_estimated %} *Label cost estimated: no actual label matched.{% endif %} Sales tax ({{ receipt.tax|money }}) isn't counted: Etsy passes it to the state.</p>
     <table class="breakdown">
       <tbody>
       {% for ln in r.breakdown.lines %}{% if ln.group != "shipping" %}
         <tr class="{% if ln.amount is None %}unset{% endif %}">
-          <td><span class="line-label">{{ ln.label }}</span>{% if ln.detail %}<span class="line-detail">{{ ln.detail }}</span>{% endif %}</td>
+          <td><span class="line-label">{{ ln.label }}{% if ln.label == "Shipping label" and r.label_estimated %}*{% endif %}</span>{% if ln.detail %}<span class="line-detail">{{ ln.detail }}</span>{% endif %}</td>
           <td class="n {% if ln.amount < 0 %}out{% endif %}">{% if ln.amount is None %}not set{% else %}{{ ln.amount|money }}{% endif %}</td>
         </tr>
       {% endif %}{% endfor %}
       <tr class="subtotal"><th>Product profit</th><th class="n {% if r.product_profit < 0 %}neg{% endif %}">{{ r.product_profit|money }}<span class="margin">{{ r.margin|pct }} margin</span></th></tr>
       {% for ln in r.breakdown.lines %}{% if ln.group == "shipping" %}
         <tr class="{% if ln.amount is None %}unset{% endif %}">
-          <td><span class="line-label">{{ ln.label }}</span>{% if ln.detail %}<span class="line-detail">{{ ln.detail }}</span>{% endif %}</td>
+          <td><span class="line-label">{{ ln.label }}{% if ln.label == "Shipping label" and r.label_estimated %}*{% endif %}</span>{% if ln.detail %}<span class="line-detail">{{ ln.detail }}</span>{% endif %}</td>
           <td class="n {% if ln.amount < 0 %}out{% endif %}">{% if ln.amount is None %}not set{% else %}{{ ln.amount|money }}{% endif %}</td>
         </tr>
       {% endif %}{% endfor %}
-      <tr class="subtotal"><th>Shipping net</th><th class="n {% if r.shipping_net < 0 %}neg{% endif %}">{{ r.shipping_net|money }}</th></tr>
+      <tr class="subtotal"><th>Shipping net</th><th class="n {% if r.shipping_net < 0 %}neg{% endif %}">{% if r.free_shipping %}<span class="badge">free shipping</span>{% else %}{{ r.shipping_net|money }}{% endif %}</th></tr>
       </tbody>
       <tfoot><tr><th>Total profit</th><th class="n {% if r.profit < 0 %}neg{% endif %}">{{ r.profit|money }}</th></tr></tfoot>
     </table>

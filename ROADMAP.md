@@ -61,6 +61,15 @@
   sync wait for each other instead of failing (the first January backfill died on this). Products
   can be marked "nothing to cost" (a design fee).
 
+- **v0.6.0 (2026-12-01), Etsy-style windows; free shipping; Etsy-bought labels:**
+  - orders page and connector: Today … All time, last N orders, custom dates (default last 30 days)
+  - all Etsy fees are product costs; shipping net = shipping paid − label; free-shipping orders put
+    the label in product profit and are badged; estimated labels marked *
+  - labels bought on Etsy (ledger `shipping_labels`, `shipping_label_insurance`) are tied to the order
+    shipped closest in time and count as actual label cost
+  - ledger: Share & Save credit and its reversal are order fee credits; RECOUP and billing payments
+    are transfers
+
 ## Next
 
 - [ ] **Pirate Ship refreshes.** Re-import monthly; USPS adjustments show up as changed costs.
