@@ -177,12 +177,32 @@ class Variant(models.Model):
                                          verbose_name="Labour minutes per item")
     package = models.ForeignKey(Package, null=True, blank=True, on_delete=models.SET_NULL,
                                 help_text="Blank: uses the product's package.")
+    filament_g = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True,
+                                     verbose_name="Filament per item (g)",
+                                     help_text="All the filament one item takes, purge included. Costed by the "
+                                               "colour ordered (Supplies → Filament by colour).")
+    price_synced = models.DateTimeField(null=True, blank=True,
+                                        help_text="When the price was last set from the Etsy listing.")
 
     class Meta:
         ordering = ["sort", "id"]
 
     def __str__(self):
         return f"{self.product.name} · {self.name}"
+
+
+class ColorFilament(models.Model):
+    """Which filament a listing colour is printed in, so grams are costed by the colour ordered.
+    `color` is the colour as Etsy shows it ("Black", "Gold"); "*" covers every other colour."""
+    OTHER = "*"
+    color = models.CharField(max_length=40, unique=True)
+    supply = models.ForeignKey(Supply, related_name="color_filaments", on_delete=models.CASCADE)
+
+    class Meta:
+        ordering = ["color"]
+
+    def __str__(self):
+        return f"{self.color} → {self.supply.name}"
 
 
 class RecipeRow(models.Model):

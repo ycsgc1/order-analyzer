@@ -73,6 +73,8 @@ class Listing(models.Model):
     updated = models.DateTimeField(null=True, blank=True)
     image_url = models.URLField(max_length=500, blank=True, help_text="The listing's main photo (570 px wide).")
     thumb_url = models.URLField(max_length=500, blank=True, help_text="The same photo, small.")
+    inventory = models.JSONField(default=dict, blank=True, help_text="Etsy's inventory: options and their prices.")
+    inventory_checked = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["title"]

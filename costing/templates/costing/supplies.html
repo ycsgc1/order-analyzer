@@ -40,4 +40,30 @@
 {% empty %}
 <p class="muted">No supplies yet. Add the first one above.</p>
 {% endfor %}
+
+<section class="panel" id="filament-colors">
+  <h2>Filament by colour</h2>
+  <p class="help">Which filament each listing colour is printed in. A variant's filament grams are costed with the filament for the colour the buyer chose; product pages assume black.
+    Type the colour as Etsy shows it (e.g. Gold), or <strong>*</strong> for every other colour.</p>
+  {% if color_rules %}
+  <table class="data compact">
+    <thead><tr><th>Colour</th><th>Printed in</th><th class="n">Cost per g</th><th></th></tr></thead>
+    <tbody>
+    {% for r in color_rules %}
+      <tr><td>{% if r.color == "*" %}every other colour (*){% else %}{{ r.color }}{% endif %}</td><td><a href="{% url 'supply' r.supply_id %}">{{ r.supply.name }}</a></td>
+        <td class="n">{% if r.per_g is None %}<span class="badge warn">no purchase</span>{% else %}${{ r.per_g|floatformat:4 }}{% endif %}</td>
+        <td><form method="post" action="{% url 'color_filament_delete' r.pk %}">{% csrf_token %}<button class="btn small ghost">Remove</button></form></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">No colours set yet, so filament grams can't be costed.</p>{% endif %}
+  <form method="post" action="{% url 'color_filament_save' %}" class="inline-form">
+    {% csrf_token %}
+    <label>Colour <input name="color" required placeholder="Black, or *"></label>
+    <label>Printed in <select name="supply" required>
+      {% for s in filament_supplies %}<option value="{{ s.pk }}">{{ s.name }}</option>{% endfor %}
+    </select></label>
+    <div><button class="btn primary">Save</button></div>
+  </form>
+</section>
 {% endblock %}

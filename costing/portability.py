@@ -24,7 +24,7 @@ from django.db import transaction
 from django.db.models.fields.files import FieldFile
 
 from . import photos
-from .models import (KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow, ShopSettings,
+from .models import (ColorFilament, KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow, ShopSettings,
                      Supply, Variant)
 
 
@@ -33,7 +33,7 @@ def _orders_models():
     return ItemLink, OrderPackage, Shipment
 
 FORMAT = "3d-mountables-unit-costs"
-VERSION = 4          # 2 added item_links; 3 package size and order_packages; 4 Pirate Ship labels and names
+VERSION = 5          # 2 item_links; 3 package size, order_packages; 4 Pirate Ship labels; 5 filament grams, colour rules
 
 # Parents before children: import creates in this order, deletes in reverse.
 TABLES = [
@@ -45,7 +45,8 @@ TABLES = [
     ("products", Product, ["id", "name", "listing_id", "category", "shipping_charged", "package_id",
                            "sale_pct_override", "active", "no_materials", "notes", "photo"]),
     ("variants", Variant, ["id", "product_id", "name", "sort", "price", "units_per_plate",
-                           "print_hours_per_plate", "labour_minutes", "package_id"]),
+                           "print_hours_per_plate", "labour_minutes", "package_id", "filament_g", "price_synced"]),
+    ("color_filaments", ColorFilament, ["id", "color", "supply_id"]),
     ("recipe_rows", RecipeRow, ["id", "product_id", "supply_id", "per_plate", "base_qty", "sort"]),
     ("recipe_cells", RecipeCell, ["id", "row_id", "variant_id", "quantity"]),
 ]

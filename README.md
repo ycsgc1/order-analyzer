@@ -59,6 +59,10 @@ Share & Save switches for the Products numbers.
   shipping net. A label is *actual* when a Pirate Ship label or an Etsy-bought label is matched,
   otherwise the package's typical cost, marked with *. *Total profit* = product profit + shipping
   net. Packaging stays a product cost.
+- **Filament** is grams per item on each variant (purge included), costed by the colour the order
+  was bought in: Supplies → *Filament by colour* says which filament each colour uses (Black, White,
+  Gold…, and * for the rest). **Prices** follow the Etsy listings: each option's regular price, set
+  on every sync.
 - **Orders page windows** match Etsy's order views (Today, Yesterday, Last 7/30 days, This month,
   This year, Last year, All time), plus the last N orders and custom dates; shop time zone.
 - **Pirate Ship:** import the shipment-history export (Reports → View All Shipments → Export,

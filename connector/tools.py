@@ -19,8 +19,8 @@ from django.db import transaction
 from django.db.models import Count, Max, Sum
 
 from costing import calc, engine, photos
-from costing.models import (KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow, ShopSettings,
-                            Supply, Variant)
+from costing.models import (ColorFilament, KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow,
+                            ShopSettings, Supply, Variant)
 from orders import analysis, ledger, periods, pirateship
 from orders.models import (EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Receipt, ReceiptItem,
                            Shipment, SyncRun)
@@ -179,6 +179,8 @@ def overview(args, key):
         "missing_counts": dict(Counter(f for r in results for f in r.flags)),
         "supplies_without_purchase": [s.name for sid, s in ctx.supplies.items() if ctx.supply_cost[sid] is None],
         "order_kit_cost": money(ctx.kit.total),
+        "filament_by_color": {r.color: ctx.supplies[r.supply_id].name for r in ctx.color_rules.values()},
+        "variants_with_filament_grams": Variant.objects.exclude(filament_g=None).count(),
         "packages": [{"package_id": p.pk, "name": p.name, "size": p.size, "packaging_cost": money(p.breakdown.total),
                       "label_cost": money(p.label_cost)} for p in ctx.packages.values()],
         "etsy": {"connected": conn.connected, "shop": conn.shop_name, "orders_pulled": Receipt.objects.count(),
@@ -206,8 +208,10 @@ def get_product(args, key):
                    "active", "notes"])
     out["product_id"] = p.pk
     out["package"] = p.package.name if p.package else None
-    out["variants"] = [{"variant_id": v.pk, **snap(v, ["name", "price", "units_per_plate", "print_hours_per_plate",
-                                                         "labour_minutes", "package_id", "sort"])} for v in variants]
+    out["variants"] = [{"variant_id": v.pk, **snap(v, ["name", "price", "price_synced", "filament_g", "units_per_plate",
+                                                         "print_hours_per_plate", "labour_minutes", "package_id", "sort"]),
+                        "filament_by_color": [{**f, "cost": money(f["cost"])} for f in ctx.filament_options(v)]}
+                       for v in variants]
     out["recipe"] = [{"supply_id": row.supply_id, "supply": row.supply.name, "unit": row.supply.unit,
                       "per_plate": row.per_plate, "all_variants": str(row.base_qty) if row.base_qty is not None else None,
                       "per_variant": {str(c.variant_id): str(c.quantity) for c in row.cells.all()}}
@@ -493,13 +497,17 @@ def update_product(args, key):
     return {"product_id": p.pk, **snap(p, PRODUCT_FIELDS)}
 
 
-VARIANT_FIELDS = ["name", "price", "units_per_plate", "print_hours_per_plate", "labour_minutes", "package_id", "sort"]
+VARIANT_FIELDS = ["name", "price", "filament_g", "units_per_plate", "print_hours_per_plate", "labour_minutes",
+                  "package_id", "sort"]
 
 
 @tool("set_variant", "Create a variant (omit variant_id; name required) or change one. Only make variants for "
       "options that change cost or price (sizes), not colours. price is the regular price; units_per_plate is how "
       "many print on one plate. Pass null to clear a value.",
-      {"product_id": INT, "variant_id": INT, "name": STR, "price": NUM, "units_per_plate": INT,
+      {"product_id": INT, "variant_id": INT, "name": STR, "price": NUM,
+       "filament_g": {"type": ["number", "string", "null"],
+                      "description": "grams of filament for one item, purge included; costed by the colour ordered"},
+       "units_per_plate": INT,
        "print_hours_per_plate": NUM, "labour_minutes": NUM, "package_id": {"type": ["integer", "null"]}, "sort": INT},
       ["product_id"], write=True)
 def set_variant(args, key):
@@ -518,7 +526,7 @@ def set_variant(args, key):
         if f not in args:
             continue
         val = args[f]
-        if f in ("price", "print_hours_per_plate", "labour_minutes"):
+        if f in ("price", "filament_g", "print_hours_per_plate", "labour_minutes"):
             val = dec(val, f)
         elif f == "units_per_plate":
             if val is None or int(val) < 1:
@@ -812,6 +820,26 @@ def import_pirate_ship(args, key):
         None, {k: rep[k] for k in ("rows", "new", "updated", "matched_by_tracking", "matched_by_name_and_date",
                                    "unmatched")})
     return rep
+
+
+@tool("set_color_filament", "Say which filament supply a listing colour is printed in (colour as Etsy shows it, "
+      "e.g. 'Black'; '*' for every other colour). Variant filament grams are costed by the colour ordered; product "
+      "pages assume Black.", {"color": STR, "supply_id": INT}, ["color", "supply_id"], write=True)
+def set_color_filament(args, key):
+    color = " ".join(args["color"].split())
+    s = get(Supply, args["supply_id"], "supply")
+    if s.category != "filament":
+        raise ToolError(f"{s.name} isn't a filament supply")
+    old = ColorFilament.objects.filter(color__iexact=color).select_related("supply").first()
+    before = {"supply": old.supply.name} if old else None
+    if old:
+        old.supply = s
+        old.save()
+    else:
+        ColorFilament.objects.create(color=color, supply=s)
+    log(key, "set_color_filament", f"color:{color}", f"{color} is printed in {s.name}", before, {"supply": s.name})
+    return {"rules": [{"color": r.color, "supply_id": r.supply_id, "supply": r.supply.name}
+                      for r in ColorFilament.objects.select_related("supply")]}
 
 
 # ---------------------------------------------------------------- dispatch

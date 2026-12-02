@@ -19,6 +19,21 @@ from . import ledger
 from .models import ItemLink, OrderPackage, Receipt, ReceiptItem, Shipment
 
 ZERO = Decimal("0")
+COLOR_NAMES = ("color", "colour", "primary color", "primary colour")
+
+
+def item_color(item) -> str | None:
+    """The colour an order line was bought in (its "Color" / "Primary color" option), for costing its
+    filament. Options like "Plate Insert Color" are LEGO plates, not filament, so they're skipped."""
+    named = [((v.get("formatted_name") or "").strip().lower(), (v.get("formatted_value") or "").strip())
+             for v in item.variations or []]
+    for name, value in named:
+        if name in COLOR_NAMES and value:
+            return value
+    for name, value in named:
+        if ("color" in name or "colour" in name) and value and not any(w in name for w in ("plate", "insert", "accent")):
+            return value
+    return None
 
 
 @dataclass
@@ -29,6 +44,7 @@ class ItemResult:
     unit_cost: Decimal | None = None      # None: not linked, or the product has no recipe yet
     cost_complete: bool = False
     has_recipe: bool = False
+    color: str | None = None              # the colour it was bought in (its filament is costed by it)
 
     @property
     def total_cost(self):
@@ -148,13 +164,14 @@ class Analyzer:
                     return v, "auto"
         return None, ""
 
-    def result_for(self, variant: Variant) -> engine.VariantResult:
-        if variant.pk not in self._results:
+    def result_for(self, variant: Variant, color: str | None = None) -> engine.VariantResult:
+        key = (variant.pk, self.ctx.filament_supply(color) if variant.filament_g else None)
+        if key not in self._results:
             product = self.products.get(variant.product.listing_id)
             if product is None or product.pk != variant.product_id:
                 product = Product.objects.prefetch_related("rows__cells").get(pk=variant.product_id)
-            self._results[variant.pk] = self.ctx.evaluate(product, variant)
-        return self._results[variant.pk]
+            self._results[key] = self.ctx.evaluate(product, variant, color)
+        return self._results[key]
 
     def order(self, receipt: Receipt) -> OrderResult:
         if receipt.canceled:
@@ -168,9 +185,9 @@ class Analyzer:
         packages = []
         for it in receipt.items.all():
             variant, how = self.match(it)
-            ir = ItemResult(it, variant, how)
+            ir = ItemResult(it, variant, how, color=item_color(it))
             if variant:
-                vr = self.result_for(variant)
+                vr = self.result_for(variant, ir.color)
                 ir.has_recipe = "no recipe" not in vr.flags
                 ir.unit_cost = vr.cost.total if ir.has_recipe else None
                 ir.cost_complete = ir.has_recipe and not vr.cost.warnings
@@ -208,8 +225,9 @@ class Analyzer:
             elif ir.unit_cost is None:
                 b.lines.append(calc.Line(f"Cost: {label}", None, "the product has no recipe yet"))
             else:
+                filament = f" · {ir.color or engine.DEFAULT_COLOR} filament" if ir.variant.filament_g else ""
                 b.lines.append(calc.Line(f"Cost: {label}", -calc.cents(ir.total_cost),
-                                         f"{qty}unit cost {calc.money(ir.unit_cost)}"))
+                                         f"{qty}unit cost {calc.money(ir.unit_cost)}{filament}"))
         if any(ir.variant is None for ir in items):
             flags.append("item not linked")
         if any(ir.variant and not ir.has_recipe for ir in items):

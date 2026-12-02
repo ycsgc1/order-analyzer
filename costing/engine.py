@@ -5,7 +5,9 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from . import calc
-from .models import KitLine, Package, Product, Purchase, ShopSettings, Supply, Variant
+from .models import ColorFilament, KitLine, Package, Product, Purchase, ShopSettings, Supply, Variant
+
+DEFAULT_COLOR = "Black"      # what product pages assume; an order uses the colour it was bought in
 
 
 @dataclass
@@ -46,6 +48,7 @@ class Context:
         self.latest = latest
         self.supply_cost = {sid: (latest[sid].unit_cost if sid in latest else None) for sid in self.supplies}
         self.kit = calc.materials_breakdown([self.material(k.supply_id, k.quantity) for k in KitLine.objects.all()])
+        self.color_rules = {cf.color.strip().lower(): cf for cf in ColorFilament.objects.all()}
         self.packages = {}
         for pkg in Package.objects.prefetch_related("lines"):
             pkg.breakdown = calc.materials_breakdown([self.material(ln.supply_id, ln.quantity) for ln in pkg.lines.all()])
@@ -55,7 +58,34 @@ class Context:
         s = self.supplies[supply_id]
         return calc.Material(s.name, s.unit, qty, self.supply_cost[supply_id], s.category == "filament", note)
 
-    def variant_materials(self, product: Product, variant: Variant) -> list[calc.Material]:
+    def filament_supply(self, color: str | None) -> int | None:
+        """The filament supply a colour is printed in: its own rule, else the "*" (every other colour) rule."""
+        rule = self.color_rules.get((color or DEFAULT_COLOR).strip().lower()) or self.color_rules.get(ColorFilament.OTHER)
+        return rule.supply_id if rule else None
+
+    def filament_material(self, variant: Variant, color: str | None = None) -> calc.Material | None:
+        if not variant.filament_g:
+            return None
+        label = color or DEFAULT_COLOR
+        sid = self.filament_supply(label)
+        if sid is None:
+            return calc.Material("Filament", "g", variant.filament_g, None, True,
+                                 f"{label}: no filament set for this colour (Supplies)")
+        return self.material(sid, variant.filament_g, f"{label} filament")
+
+    def filament_options(self, variant: Variant) -> list[dict]:
+        """One item's filament cost under each colour rule, for the product page."""
+        if not variant.filament_g:
+            return []
+        out = []
+        for key, rule in sorted(self.color_rules.items(), key=lambda kv: (kv[0] == ColorFilament.OTHER, kv[0])):
+            per_g = self.supply_cost.get(rule.supply_id)
+            out.append({"color": "every other colour" if key == ColorFilament.OTHER else rule.color,
+                        "supply": self.supplies[rule.supply_id].name,
+                        "cost": None if per_g is None else calc.cents(per_g * variant.filament_g)})
+        return out
+
+    def variant_materials(self, product: Product, variant: Variant, color: str | None = None) -> list[calc.Material]:
         out = []
         for row in product.rows.all():
             cells = {c.variant_id: c.quantity for c in row.cells.all()}
@@ -67,13 +97,16 @@ class Context:
                 note = f"{calc.num(qty)} per plate ÷ {variant.units_per_plate}"
                 qty = qty / variant.units_per_plate
             out.append(self.material(row.supply_id, qty, note))
+        filament = self.filament_material(variant, color)
+        if filament:
+            out.append(filament)
         return out
 
     def sale_pct_for(self, product: Product) -> Decimal:
         return product.sale_pct_override if product.sale_pct_override is not None else self.settings.sale_pct
 
-    def evaluate(self, product: Product, variant: Variant) -> VariantResult:
-        materials = self.variant_materials(product, variant)
+    def evaluate(self, product: Product, variant: Variant, color: str | None = None) -> VariantResult:
+        materials = self.variant_materials(product, variant, color)
         hours = None
         if variant.print_hours_per_plate is not None:
             hours = variant.print_hours_per_plate / variant.units_per_plate

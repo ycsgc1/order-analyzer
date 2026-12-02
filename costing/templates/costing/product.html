@@ -60,7 +60,7 @@
   <div class="cards">
     <article class="card">
       <h2>Unit cost <span class="card-total">{{ chosen.cost.total|money }}</span></h2>
-      <p class="card-sub">Everything inside one {{ chosen.variant.name|lower }} item.</p>
+      <p class="card-sub">Everything inside one {{ chosen.variant.name|lower }} item{% if chosen.variant.filament_g %}, with its filament costed in black. An order uses the colour it was bought in.{% else %}.{% endif %}</p>
       <table class="breakdown">
         <tbody>
         {% for ln in chosen.cost.lines %}
@@ -74,6 +74,10 @@
         </tbody>
         <tfoot><tr><th>Unit cost</th><th class="n">{{ chosen.cost.total|money }}</th></tr></tfoot>
       </table>
+      {% if filament_options %}
+      <p class="line-detail">Filament ({{ chosen.variant.filament_g|num }} g) by colour:
+        {% for f in filament_options %}{{ f.color }} {{ f.cost|money }}{% if not forloop.last %} · {% endif %}{% endfor %}</p>
+      {% elif chosen.variant.filament_g %}<p class="line-detail">Set which filament each colour uses on the <a href="{% url 'supplies' %}#filament-colors">Supplies</a> page.</p>{% endif %}
     </article>
 
     <article class="card">
@@ -98,20 +102,22 @@
 <section id="variants" class="panel">
   <h2>Variants and prices</h2>
   <p class="help">Only add variants for options that change the cost or the price (like size). Colour usually doesn't need its own variant.
+    Filament is the grams for one item, purge included; it's costed by the colour ordered. Prices follow the Etsy listing (its regular price, before any sale) after each sync.
     Units per plate is how many fit on one print plate; print time and labour are optional.</p>
   <form method="post" action="{% url 'product_variants' product.pk %}">
     {% csrf_token %}
     <div class="table-wrap">
     <table class="grid">
       <thead><tr>
-        <th>Name</th><th>Regular price $</th><th>Units per plate</th><th>Print hours per plate <span class="opt">optional</span></th>
+        <th>Name</th><th>Regular price $</th><th>Filament g</th><th>Units per plate</th><th>Print hours per plate <span class="opt">optional</span></th>
         <th>Labour min per item <span class="opt">optional</span></th><th>Ships in</th><th>Sort</th><th>Remove</th>
       </tr></thead>
       <tbody>
       {% for v in variants %}
         <tr>
           <td><input name="var-{{ v.pk }}-name" value="{{ v.name }}" required aria-label="Name"></td>
-          <td><input name="var-{{ v.pk }}-price" value="{{ v.price|num }}" inputmode="decimal" class="w-num" aria-label="Regular price"></td>
+          <td><input name="var-{{ v.pk }}-price" value="{{ v.price|num }}" inputmode="decimal" class="w-num" aria-label="Regular price">{% if v.price_synced %}<span class="line-detail" title="Set from the Etsy listing {{ v.price_synced|date:'M j' }}">from Etsy</span>{% endif %}</td>
+          <td><input name="var-{{ v.pk }}-filament" value="{{ v.filament_g|num }}" inputmode="decimal" class="w-num" aria-label="Filament grams per item"></td>
           <td><input name="var-{{ v.pk }}-upp" value="{{ v.units_per_plate }}" inputmode="numeric" class="w-sm" aria-label="Units per plate"></td>
           <td><input name="var-{{ v.pk }}-hours" value="{{ v.print_hours_per_plate|num }}" inputmode="decimal" class="w-num" aria-label="Print hours per plate"></td>
           <td><input name="var-{{ v.pk }}-labour" value="{{ v.labour_minutes|num }}" inputmode="decimal" class="w-num" aria-label="Labour minutes"></td>
@@ -126,6 +132,7 @@
         <tr class="new-row">
           <td><input name="new-name" placeholder="+ New variant, e.g. 9 figs" aria-label="New variant name"></td>
           <td><input name="new-price" inputmode="decimal" class="w-num" aria-label="New variant price"></td>
+          <td><input name="new-filament" inputmode="decimal" class="w-num" aria-label="New variant filament grams"></td>
           <td><input name="new-upp" inputmode="numeric" class="w-sm" placeholder="1" aria-label="New variant units per plate"></td>
           <td><input name="new-hours" inputmode="decimal" class="w-num" aria-label="New variant print hours"></td>
           <td><input name="new-labour" inputmode="decimal" class="w-num" aria-label="New variant labour"></td>

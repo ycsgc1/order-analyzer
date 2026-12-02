@@ -55,6 +55,14 @@ LISTING = {"listing_id": 555, "title": "Minifigure Wall Display", "state": "acti
                        "url_170x135": "https://i.etsystatic.com/b_170.jpg"},
                       {"rank": 1, "url_570xN": "https://i.etsystatic.com/a_570.jpg",
                        "url_170x135": "https://i.etsystatic.com/a_170.jpg"}]}
+def offer(size, color, cents):
+    return {"property_values": [{"property_name": "Size", "values": [size]},
+                                {"property_name": "Primary color", "values": [color]}],
+            "offerings": [{"price": m(cents), "is_enabled": True, "is_deleted": False}]}
+
+
+INVENTORY = {"products": [offer("9 figs", "Black", 1500), offer("9 figs", "White", 1500), offer("3 figs", "Black", 700),
+                          {"is_deleted": True, "property_values": [], "offerings": [{"price": m(1)}]}]}
 SOLD_OUT = {"listing_id": 556, "title": "Vinyl Record Mount", "state": "sold_out",
             "url": "https://www.etsy.com/listing/556", "price": m(1500),
             "images": [{"rank": 1, "url_570xN": "https://i.etsystatic.com/v_570.jpg",
@@ -70,6 +78,7 @@ class FakeEtsy:
         self.receipts = receipts or [RECEIPT]
         self.payment_404 = set(payment_404)
         self.listing_fail = set()         # listing states that answer with an error
+        self.inventory = {555: INVENTORY}
 
     def __call__(self, method, url, headers, form):
         self.calls.append((method, url, headers, form))
@@ -94,6 +103,8 @@ class FakeEtsy:
             return ok({"count": 1, "results": [PAYMENT]} if rid == PAYMENT["receipt_id"] else {"count": 0, "results": []})
         if path.endswith("/ledger-entries"):
             return ok({"count": len(LEDGER), "results": LEDGER})
+        if path.startswith("/listings/") and path.endswith("/inventory"):
+            return ok(self.inventory.get(int(path.split("/")[2]), {"products": []}))
         if path == "/shops/42/listings":
             state = parse_qs(urlparse(url).query).get("state", ["active"])[0]
             if state in self.listing_fail:
@@ -519,6 +530,73 @@ class ShippingAndWindowTests(AnalysisTests):
             page = self.client.get(reverse("orders") + q)
             self.assertEqual(page.context["totals"]["count"], count, q)
         self.assertEqual(self.client.get(reverse("orders")).context["period"], "last30")
+
+
+class FilamentAndPriceTests(AnalysisTests):
+    """Filament is switched on per test (use_filament), so the inherited AnalysisTests keep their numbers."""
+    def use_filament(self):
+        from costing.models import ColorFilament
+        self.pla = Supply.objects.get(name="PLA")                                    # $0.02/g
+        silk = Supply.objects.create(name="Silk", category="filament", unit="g")
+        Purchase.objects.create(supply=silk, quantity=D("1000"), total_paid=D("50"))  # $0.05/g
+        ColorFilament.objects.create(color="Black", supply=self.pla)
+        ColorFilament.objects.create(color="Gold", supply=silk)
+        Variant.objects.filter(pk=self.big.pk).update(filament_g=D("25"))
+
+    def lines(self):
+        res = analysis.Analyzer().order(Receipt.objects.get())
+        return res, {ln.label: (ln.amount, ln.detail) for ln in res.breakdown.lines}
+
+    def test_filament_is_costed_by_the_colour_ordered(self):
+        self.use_filament()
+        res, lines = self.lines()                                               # bought in Black
+        self.assertEqual(res.items[0].color, "Black")
+        self.assertEqual(lines["Cost: Minifig · 9 figs"][0], D("-3.00"))       # 2 × (1.00 recipe + 25 g × 0.02)
+        self.assertIn("Black filament", lines["Cost: Minifig · 9 figs"][1])
+        gold = [dict(v, formatted_value="Gold") if v["formatted_name"] == "Primary color" else v
+                for v in RECEIPT["transactions"][0]["variations"]]
+        sync.save_receipt(dict(RECEIPT, transactions=[dict(RECEIPT["transactions"][0], variations=gold)]))
+        res, lines = self.lines()
+        self.assertEqual(lines["Cost: Minifig · 9 figs"][0], D("-4.50"))       # 2 × (1.00 + 25 g × 0.05 silk)
+
+    def test_plate_colour_isnt_the_filament_colour_and_unmapped_colours_are_flagged(self):
+        self.use_filament()
+        from types import SimpleNamespace
+        item = SimpleNamespace(variations=[{"formatted_name": "Plate Insert Color", "formatted_value": "White"},
+                                           {"formatted_name": "Color", "formatted_value": "Orange"}])
+        self.assertEqual(analysis.item_color(item), "Orange")
+        from costing import engine
+        r = engine.Context().evaluate(self.product, Variant.objects.get(pk=self.big.pk), "Orange")   # no rule, no "*"
+        self.assertIn("supply price missing", r.flags)
+        opts = engine.Context().filament_options(Variant.objects.get(pk=self.big.pk))
+        self.assertEqual([(o["color"], o["cost"]) for o in opts], [("Black", D("0.50")), ("Gold", D("1.25"))])
+
+    def test_prices_follow_the_etsy_listing(self):
+        fake = FakeEtsy()
+        run = sync.run(client(connected(), fake))
+        self.assertTrue(run.ok, run.message)
+        self.assertIn("1 price(s) set from Etsy", run.message)                 # 3 figs was already $7
+        big, small = Variant.objects.get(pk=self.big.pk), Variant.objects.get(pk=self.small.pk)
+        self.assertEqual((big.price, small.price), (D("15.00"), D("7.00")))
+        self.assertTrue(big.price_synced and small.price_synced)
+        fake2 = FakeEtsy()
+        sync.run(client(EtsyConnection.load(), fake2))                          # listing unchanged: no new fetch
+        self.assertFalse([u for _m, u, _h, _f in fake2.calls if "/inventory" in u])
+
+    def test_pages_take_grams_and_colour_rules(self):
+        self.use_filament()
+        from costing.models import ColorFilament
+        page = self.client.get(reverse("product", args=[self.product.pk]) + f"?v={self.big.pk}")
+        self.assertContains(page, "Filament (25 g) by colour")
+        self.client.post(reverse("product_variants", args=[self.product.pk]), {
+            f"var-{self.small.pk}-name": "3 figs", f"var-{self.small.pk}-price": "7", f"var-{self.small.pk}-filament": "12.5",
+            f"var-{self.small.pk}-upp": "1", f"var-{self.big.pk}-name": "9 figs", f"var-{self.big.pk}-price": "12",
+            f"var-{self.big.pk}-filament": "26.26", f"var-{self.big.pk}-upp": "1"})
+        self.assertEqual(Variant.objects.get(pk=self.big.pk).filament_g, D("26.26"))
+        self.client.post(reverse("color_filament_save"), {"color": "*", "supply": str(self.pla.pk)})
+        self.client.post(reverse("color_filament_save"), {"color": "black", "supply": str(self.pla.pk)})  # same rule, any case
+        self.assertEqual(ColorFilament.objects.count(), 3)
+        self.assertContains(self.client.get(reverse("supplies")), "every other colour")
 
 
 class PhotoAndPackageViewTests(AnalysisTests):

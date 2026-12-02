@@ -76,7 +76,19 @@
   Etsy Ads, product/total profit, profit after overhead); order rows carry gross, discount, units,
   label cost, Offsite Ads fee, unit price and unit cost.
 
+- **v0.7.0 (2026-12-02), filament by colour; prices from Etsy:**
+  - each variant has filament grams per item (purge included), costed with the filament the
+    order's colour is printed in (Supplies → Filament by colour: Black, White, Gold…, * for the
+    rest); product pages assume black and list the cost per colour group
+  - the sync pulls each active listing's inventory when it changes and sets every matched
+    variant's price to Etsy's regular price (before any sale); Etsy is the source
+  - connector: set_variant filament_g, set_color_filament; get_product shows grams, colour costs
+    and when the price came from Etsy
+
 ## Next
+
+- [ ] **Pricing preview.** For a target margin at the sale price (e.g. 25% off), the regular price
+      needed, per variant; shown next to the current price.
 
 - [ ] **Pirate Ship refreshes.** Re-import monthly; USPS adjustments show up as changed costs.
 - [ ] **Multi-item quotes.** A calculator for any mix of items in one order.

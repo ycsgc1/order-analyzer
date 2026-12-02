@@ -294,6 +294,21 @@ def run(client: Client | None = None, trigger="schedule") -> SyncRun:
             except EtsyError as e:
                 notes.append(f"{state.replace('_', ' ').capitalize()} listings not pulled: {e}")
 
+        # 4b. Option prices: each active listing's inventory when the listing changed, then the
+        #     variants' prices follow Etsy (the regular price, before any sale)
+        try:
+            due = [li for li in Listing.objects.filter(state="active")
+                   if not li.inventory_checked or (li.updated and li.updated > li.inventory_checked)]
+            for li in due[:80]:
+                inv = client.get(f"listings/{li.listing_id}/inventory")
+                Listing.objects.filter(pk=li.pk).update(inventory=inv, inventory_checked=now)
+            from . import prices
+            changed = prices.apply_etsy_prices()
+            if changed:
+                notes.append(f"{changed} price(s) set from Etsy.")
+        except EtsyError as e:
+            notes.append(f"Listing prices not pulled: {e}")
+
         # 5. Pirate Ship labels imported earlier may belong to orders this run just pulled
         try:
             from . import pirateship

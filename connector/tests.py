@@ -233,6 +233,18 @@ class MCPTests(TestCase):
         _, err = self.call("set_photo", kind="supply", id=self.pla.pk, image_base64="aGVsbG8=")
         self.assertTrue(err)                                        # not an image
 
+    def test_filament_grams_and_colour_rules(self):
+        data, err = self.call("set_variant", product_id=self.p.pk, variant_id=self.v9.pk, filament_g="26.26")
+        self.assertFalse(err, data)
+        _, err = self.call("set_color_filament", color="Black", supply_id=self.pla.pk)
+        self.assertFalse(err)
+        mailer = Supply.objects.create(name="Mailer", category="packaging")
+        _, err = self.call("set_color_filament", color="White", supply_id=mailer.pk)
+        self.assertTrue(err)                                        # only filament supplies
+        data, _ = self.call("get_product", product_id=self.p.pk)
+        v9 = next(v for v in data["variants"] if v["variant_id"] == self.v9.pk)
+        self.assertEqual((v9["filament_g"], v9["filament_by_color"][0]["cost"]), ("26.26", "0.53"))   # 26.26 g × $0.02
+
     def test_claude_page_shows_new_key_once(self):
         r = self.client.post(reverse("key_new"), {"name": "Mac"})
         self.assertContains(r, "ORDER_ANALYZER_MCP_KEY=oa_")

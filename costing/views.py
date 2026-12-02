@@ -13,8 +13,8 @@ from django.views.decorators.http import require_POST
 
 from . import engine, photos, portability
 from .forms import NewProductForm, PackageForm, ProductForm, PurchaseForm, SettingsForm, SupplyForm
-from .models import (KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow, ShopSettings, Supply,
-                     Variant)
+from .models import (ColorFilament, KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow,
+                     ShopSettings, Supply, Variant)
 
 
 # ---------------------------------------------------------------- helpers
@@ -161,6 +161,7 @@ def product(request, pk):
         "product": product, "variants": variants, "results": results, "chosen": chosen, "pairs": pairs,
         "single": single, "grid": grid, "supplies": supply_choices(), "packages": Package.objects.all(),
         "form": ProductForm(instance=product), "ctx": ctx,
+        "filament_options": ctx.filament_options(chosen.variant) if chosen else [],
         "used_supplies": {g["row"].supply_id for g in grid},
     })
 
@@ -185,6 +186,7 @@ def product_variants(request, pk):
     def fill(v, p):
         v.name = (request.POST.get(p + "name") or "").strip() or "Standard"
         v.price = dec(request.POST.get(p + "price"), f"{v.name} price")
+        v.filament_g = dec(request.POST.get(p + "filament"), f"{v.name} filament grams")
         v.units_per_plate = whole(request.POST.get(p + "upp"), f"{v.name} units per plate", 1, minimum=1)
         v.print_hours_per_plate = dec(request.POST.get(p + "hours"), f"{v.name} print hours")
         v.labour_minutes = dec(request.POST.get(p + "labour"), f"{v.name} labour minutes")
@@ -327,7 +329,41 @@ def supplies(request):
         s.last = ctx.latest.get(s.id)
         s.used = s.recipe_rows.count() + s.package_lines.count() + s.kit_lines.count()
         groups.setdefault(s.get_category_display(), []).append(s)
-    return render(request, "costing/supplies.html", {"groups": list(groups.items()), "form": SupplyForm()})
+    rules = list(ColorFilament.objects.select_related("supply"))
+    for r in rules:
+        r.per_g = ctx.supply_cost.get(r.supply_id)
+    rules.sort(key=lambda r: (r.color == ColorFilament.OTHER, r.color.lower()))
+    return render(request, "costing/supplies.html", {
+        "groups": list(groups.items()), "form": SupplyForm(), "color_rules": rules,
+        "filament_supplies": Supply.objects.filter(category="filament").order_by("name"),
+    })
+
+
+@require_POST
+def color_filament_save(request):
+    color = " ".join((request.POST.get("color") or "").split())
+    try:
+        supply = Supply.objects.get(pk=int(request.POST.get("supply") or 0))
+    except (ValueError, Supply.DoesNotExist):
+        supply = None
+    if not color or supply is None:
+        messages.error(request, "Give a colour (or *) and the filament it's printed in.")
+    else:
+        existing = ColorFilament.objects.filter(color__iexact=color).first()
+        if existing:
+            existing.supply = supply
+            existing.save()
+        else:
+            ColorFilament.objects.create(color=color, supply=supply)
+        messages.success(request, f"{'Every other colour' if color == '*' else color} is costed as {supply.name}.")
+    return redirect(reverse("supplies") + "#filament-colors")
+
+
+@require_POST
+def color_filament_delete(request, pk):
+    ColorFilament.objects.filter(pk=pk).delete()
+    messages.success(request, "Colour rule removed.")
+    return redirect(reverse("supplies") + "#filament-colors")
 
 
 def supply(request, pk):

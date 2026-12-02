@@ -8,7 +8,7 @@
 # it and restarts. (Its "update available" check doesn't notice a new image behind the same tag.)
 services:
   web:
-    image: ghcr.io/ycsgc1/order-analyzer:0.6.1
+    image: ghcr.io/ycsgc1/order-analyzer:0.7.0
     command: ["web"]
     user: "568:568"
     environment:
@@ -30,7 +30,7 @@ services:
     restart: unless-stopped
 
   sync:
-    image: ghcr.io/ycsgc1/order-analyzer:0.6.1
+    image: ghcr.io/ycsgc1/order-analyzer:0.7.0
     command: ["sync"]
     user: "568:568"
     environment:
