@@ -432,8 +432,8 @@ def etsy_status(args, key):
                              .annotate(n=Count("pk"), tied=Count("receipt"), total=Sum("amount")).order_by("-n")[:40]]}
 
 
-@tool("get_settings", "Etsy fee rates and the optional cost rates (filament waste, electricity, labour). "
-      "Read-only: the owner changes these in the app.")
+@tool("get_settings", "Etsy fee rates, the sale % and its switches, and the optional cost rates (filament waste, "
+      "electricity, printer watts, labour). Change them with update_settings.")
 def get_settings(args, key):
     s = ShopSettings.load()
     return {f.name: (None if getattr(s, f.name) is None else str(getattr(s, f.name)))
@@ -482,6 +482,42 @@ def update_supply(args, key):
     save_checked(s, exclude=["photo"])
     log(key, "update_supply", f"supply:{s.pk}", f"Updated supply {s.name}", before, snap(s, fields))
     return {"supply_id": s.pk, **snap(s, ["name", "unit", "category", "notes"])}
+
+
+SETTINGS = {f.name: f for f in ShopSettings._meta.concrete_fields if f.name != "id"}
+SETTING_SWITCHES = ("offsite_ads_on", "share_save_on")
+OPTIONAL_COSTS = ("filament_waste_pct", "electricity_rate", "printer_watts", "labour_rate")
+
+
+@tool("update_settings", "Change shop settings. Optional cost rates: filament_waste_pct (% added to filament), "
+      "electricity_rate ($ per kWh, the marginal rate from the power bill), printer_watts (average while printing; "
+      "include idle draw if the printer stays on), labour_rate ($ per hour); null switches one off. Etsy fee rates "
+      "(transaction_pct, processing_pct, processing_fixed, listing_fee, offsite_ads_pct, offsite_ads_cap, "
+      "share_save_pct, sales_tax_pct) and the sale (sale_pct, offsite_ads_on, share_save_on) change every profit "
+      "number: change those only when the owner asks. Percents are percents (6.5 = 6.5%). Logged with before/after.",
+      {**{name: ({"type": "boolean"} if name in SETTING_SWITCHES else NUM) for name in SETTINGS}}, write=True)
+def update_settings(args, key):
+    s = ShopSettings.load()
+    fields = [f for f in SETTINGS if f in args]
+    if not fields:
+        raise ToolError("Nothing to change")
+    before = snap(s, fields)
+    for f in fields:
+        if f in SETTING_SWITCHES:
+            setattr(s, f, bool(args[f]))
+            continue
+        value = dec(args[f], f)
+        if value is None and not SETTINGS[f].null:
+            raise ToolError(f"{f} can't be blank (it's an Etsy rate; use 0 for none)")
+        if value is not None and f.endswith("_pct") and value > 100:
+            raise ToolError(f"{f} is a percent and can't be over 100")
+        setattr(s, f, value)
+    save_checked(s)
+    s.refresh_from_db()
+    after = snap(s, fields)
+    log(key, "update_settings", "settings", "Changed settings: " + ", ".join(
+        f"{f} {before[f]} → {after[f]}" for f in fields), before, after)
+    return {"changed": after, "settings": get_settings({}, key)}
 
 
 @tool("add_purchase", "Record buying a supply. `quantity` is in the supply's unit (a 1 kg spool is 1000 for a "

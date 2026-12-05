@@ -14,12 +14,13 @@ from . import tools
 from .models import AccessKey, Change
 
 log = logging.getLogger("connector")
-SERVER = {"name": "order-analyzer", "version": "0.8.0"}
+SERVER = {"name": "order-analyzer", "version": "0.8.1"}
 INSTRUCTIONS = (
     "Order Analyzer is the 3D Mountables profit tool: unit costs from supply purchases and per-size recipes, "
     "and real Etsy orders with fees. Start with `overview`. Money values are strings in dollars. "
     "Edit tools change the owner's live data and are logged on the app's Claude page; there are no deletes. "
-    "Fee settings, the sale % and the Etsy connection are read-only here."
+    "Settings change through update_settings (change fee rates and the sale % only when the owner asks); "
+    "the Etsy connection is read-only here."
 )
 LATEST = "2025-06-18"
 

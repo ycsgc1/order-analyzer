@@ -93,6 +93,24 @@ class MCPTests(TestCase):
         self.assertIn("No product", data)
 
     # ------------------------------------------------------------ edits
+    def test_update_settings_is_checked_and_logged(self):
+        from costing.models import ShopSettings
+        data, err = self.call("update_settings", electricity_rate="0.343", printer_watts=210)
+        self.assertFalse(err, data)
+        s = ShopSettings.load()
+        self.assertEqual((s.electricity_rate, s.printer_watts), (D("0.343"), D("210")))
+        self.assertEqual(data["changed"], {"electricity_rate": "0.3430", "printer_watts": "210.0"})
+        change = Change.objects.get(tool="update_settings")
+        self.assertEqual(change.before, {"electricity_rate": None, "printer_watts": None})
+        self.assertEqual(self.call("update_settings", printer_watts=None)[0]["changed"], {"printer_watts": None})
+        for bad in ({"transaction_pct": None}, {"sale_pct": 150}, {"labour_rate": -1}, {"processing_fixed": "0.255"}, {}):
+            data, err = self.call("update_settings", **bad)
+            self.assertTrue(err, bad)
+        self.assertEqual(ShopSettings.load().transaction_pct, D("6.5"))
+        data, err = self.call("update_settings", share_save_on=True, sale_pct=20)
+        self.assertFalse(err, data)
+        self.assertEqual((ShopSettings.load().share_save_on, ShopSettings.load().sale_pct), (True, D("20")))
+
     def test_supply_and_purchase_are_logged(self):
         data, err = self.call("add_supply", name="LEGO plate 1x8", unit="each", category="lego")
         self.assertFalse(err, data)

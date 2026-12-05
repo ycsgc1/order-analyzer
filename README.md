@@ -84,8 +84,9 @@ Claude Code can read the app and make logged edits through an MCP connector at `
   order kit, pick an order's package, import Pirate Ship labels, set a product or supply photo
   (public https link or an uploaded file), and start a sync. `tools/mcp-call.py` calls the
   connector from a shell (handy right after an update, before Claude Code reloads its tools).
-- **Can't do:** delete anything, change the fee settings or the sale %, or touch the Etsy
-  connection. Photo links must be public https sites; private and home-network addresses are
+- **Settings:** `update_settings` changes the optional cost rates (filament waste, electricity,
+  printer watts, labour) and, when the owner asks, the Etsy fee rates and the sale %.
+- **Can't do:** delete anything or touch the Etsy connection. Photo links must be public https sites; private and home-network addresses are
   refused.
 - **Log:** every edit shows on the **Claude** page with its before and after values.
 

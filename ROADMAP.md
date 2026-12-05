@@ -96,6 +96,11 @@
     average, and its whole history by month with its share of the shop
   - connector: `product_sales`
 
+- **v0.8.1 (2026-12-04), settings through the connector:** `update_settings` changes the optional
+  cost rates (filament waste, electricity $/kWh, printer watts, labour) and, when the owner asks,
+  the Etsy fee rates and the sale %; every change is logged with before/after. The app should work
+  for any shop and its AI, so setup can be done end to end through the connector.
+
 ## Next
 
 - [ ] **Pricing preview.** For a target margin at the sale price (e.g. 25% off), the regular price
