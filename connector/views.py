@@ -14,7 +14,7 @@ from . import tools
 from .models import AccessKey, Change
 
 log = logging.getLogger("connector")
-SERVER = {"name": "order-analyzer", "version": "0.7.0"}
+SERVER = {"name": "order-analyzer", "version": "0.8.0"}
 INSTRUCTIONS = (
     "Order Analyzer is the 3D Mountables profit tool: unit costs from supply purchases and per-size recipes, "
     "and real Etsy orders with fees. Start with `overview`. Money values are strings in dollars. "

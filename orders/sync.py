@@ -199,6 +199,9 @@ def save_listing(li: dict) -> Listing:
         "price": money(li.get("price")),
         "updated": stamp(li.get("updated_timestamp") or li.get("last_modified_timestamp")),
     }
+    made = stamp(li.get("original_creation_timestamp") or li.get("creation_timestamp"))
+    if made:
+        defaults["created"] = made
     if "images" in li:          # only when Etsy sent images, so a reply without them keeps the old photo
         img = main_image(li) or {}
         full = img.get("url_570xN") or img.get("url_fullxfull") or ""

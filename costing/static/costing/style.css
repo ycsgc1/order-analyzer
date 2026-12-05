@@ -242,3 +242,11 @@ pre.copy { background: var(--surface); border: 1px solid var(--line); border-rad
 .period-form input[type=date] { width: auto; }
 .period-form .w-num { width: 5.5rem; }
 .range-label { margin: .2rem 0 .6rem; }
+
+/* product sales */
+.panel-head { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between; }
+.panel-head h2 { margin: 0; }
+.card h3 { margin: 0 0 .5rem; font-size: 1rem; }
+.history summary { cursor: pointer; font-weight: 600; margin: .4rem 0; }
+.bar-col { width: 35%; min-width: 6rem; }
+.bar { display: block; height: .7rem; min-width: 1px; background: var(--accent); border-radius: 3px; }

@@ -75,6 +75,7 @@ class Listing(models.Model):
     thumb_url = models.URLField(max_length=500, blank=True, help_text="The same photo, small.")
     inventory = models.JSONField(default=dict, blank=True, help_text="Etsy's inventory: options and their prices.")
     inventory_checked = models.DateTimeField(null=True, blank=True)
+    created = models.DateTimeField(null=True, blank=True, help_text="When the listing was first made on Etsy.")
 
     class Meta:
         ordering = ["title"]

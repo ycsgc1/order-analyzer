@@ -21,7 +21,7 @@ from django.db.models import Count, Max, Sum
 from costing import calc, engine, photos
 from costing.models import (ColorFilament, KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow,
                             ShopSettings, Supply, Variant)
-from orders import analysis, ledger, periods, pirateship
+from orders import analysis, ledger, periods, pirateship, sales
 from orders.models import (EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Receipt, ReceiptItem,
                            Shipment, SyncRun)
 
@@ -327,6 +327,58 @@ def monthly_summary(args, key):
     return {"window": w.label, "months": out,
             "notes": "revenue = item sales after discounts; margin = product_profit / revenue; fees include Offsite Ads; "
                      "etsy_ads and other_overhead are negative and not in any order; profit_after_overhead = profit + both."}
+
+
+def sales_row(g, with_since=True) -> dict:
+    pct = lambda v: None if v is None else f"{v * 100:.1f}%"
+    one = lambda v: None if v is None else f"{v:.2f}"
+    row = {"name": g.name, "orders": g.orders, "units": g.units, "item_sales": money(g.revenue), "share": pct(g.share),
+           "product_profit": money(g.profit), "margin": pct(g.margin)}
+    if with_since:
+        row.update({"product_id": g.product.pk if g.product else None, "linked": g.product is not None,
+                    "pace_orders_per_30d": one(g.pace) if g.orders else None,
+                    "units_per_30d": one(g.units_pace) if g.orders else None,
+                    "item_sales_per_30d": money(g.revenue_pace) if g.orders and g.revenue_pace is not None else None,
+                    "pace_rank": g.rank, "on_sale_since": g.since.isoformat() if g.since else None,
+                    "days_on_sale_in_window": g.days,
+                    "first_sale": g.first_sale.isoformat() if g.first_sale else None,
+                    "last_sale": g.last_sale.isoformat() if g.last_sale else None})
+    return row
+
+
+@tool("product_sales", "Sales by product (one row per product, sizes combined, like Etsy) for an order window: "
+      "orders, units, item sales (each line's share of its order after discounts), share of the window, product "
+      "profit and margin, and PACE = orders per 30 days while the product was on sale in the window (from the later "
+      "of the window start and its listing date / first sale), with its rank. Unlinked listings appear by title. "
+      "With product_id: that product only, plus by size, by colour, its rank and multiple of the other products' "
+      "average pace, and every month of its history with its share of the shop's item sales. Windows as list_orders.",
+      {"period": {"type": "string", "enum": [k for k, _ in periods.PERIODS]},
+       "start": {"type": "string", "description": "YYYY-MM-DD (custom)"},
+       "end": {"type": "string", "description": "YYYY-MM-DD (custom, inclusive)"},
+       "n": {"type": "integer", "description": "for last_n (default 100)"},
+       "month": {"type": "string", "description": "YYYY-MM"},
+       "sort": {"type": "string", "enum": [k for k, _ in sales.SORTS], "description": "default revenue"},
+       "product_id": INT, "include_hidden": {"type": "boolean"}})
+def product_sales(args, key):
+    w = periods.select(analysis.receipts_qs(), args.get("period") or "", args.get("start"), args.get("end"),
+                       args.get("n"), args.get("month") or "")
+    if args.get("product_id"):
+        product = get(Product.objects.prefetch_related("variants"), args["product_id"], "product")
+        ids = {r.pk for r in w.qs} if isinstance(w.qs, list) else set(w.qs.values_list("pk", flat=True))
+        d = sales.product_detail(product, analysis.Analyzer().orders(analysis.receipts_qs()), ids, w.first, w.last)
+        return {"window": w.label, **sales_row(d["me"]), "products_ranked": d["ranked"],
+                "others_average_pace": None if d["avg_others"] is None else f"{d['avg_others']:.2f}",
+                "times_others_average": None if d["vs_others"] is None else f"{d['vs_others']:.2f}",
+                "by_size": [sales_row(g, False) for g in d["by_size"]],
+                "by_colour": [sales_row(g, False) for g in d["by_color"]],
+                "by_month": [{"month": g.key, **sales_row(g, False), "share": None if g.share is None else
+                              f"{g.share * 100:.1f}% of shop"} for g in d["history"]]}
+    rows = sales.by_product(analysis.Analyzer().orders(w.qs), w.first, w.last,
+                            include_hidden=bool(args.get("include_hidden")))
+    rows = sales.sort_rows(rows, args.get("sort") or sales.DEFAULT_SORT)
+    return {"window": w.label, "products": [sales_row(g) for g in rows],
+            "note": "item_sales and product_profit are each line's share of its order (by price × quantity); "
+                    "shipping net is left out. pace = orders per 30 days on sale in the window."}
 
 
 @tool("get_order", "One Etsy order in full: the profit breakdown (actual vs estimated fees), each item and the "

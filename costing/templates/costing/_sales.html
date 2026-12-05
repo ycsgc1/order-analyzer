@@ -1,0 +1,66 @@
+{% load costing_extras %}
+<section id="sales" class="panel">
+  <div class="panel-head">
+    <h2>Sales</h2>
+    <form method="get" action="#sales" class="period-form">
+      <select name="period" aria-label="Window">
+        {% for key, label in periods %}<option value="{{ key }}" {% if key == period %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+      <label class="period-n">N <input type="number" name="n" min="1" max="5000" value="{{ n }}" class="w-num"></label>
+      <label class="period-dates">From <input type="date" name="start" value="{{ start }}"></label>
+      <label class="period-dates">to <input type="date" name="end" value="{{ end }}"></label>
+      {% if v %}<input type="hidden" name="v" value="{{ v }}">{% endif %}
+      <button class="btn small">Show</button>
+    </form>
+  </div>
+  {% with me=sales.me %}
+  <p class="range-label"><strong>{{ range_label }}</strong>{% if me.since %} · on sale since {{ me.since|date:"M j, Y" }}{% endif %}</p>
+  <div class="stats">
+    <div><span>Orders</span><strong>{{ me.orders }}</strong><span class="muted">{{ me.units }} item{{ me.units|pluralize }}</span></div>
+    <div><span>Item sales</span><strong>{{ me.revenue|money }}</strong><span class="muted">{{ me.share|pct }} of the shop's</span></div>
+    <div><span>Product profit</span><strong class="{% if me.profit < 0 %}neg{% endif %}">{{ me.profit|money }}</strong><span class="muted">margin {{ me.margin|pct }}</span></div>
+    <div><span>Pace</span><strong>{% if me.orders and me.pace is not None %}{{ me.pace|floatformat:1 }}{% else %}—{% endif %}</strong>
+      <span class="muted">orders / 30 days on sale{% if me.partial %} (since {{ me.since|date:"M j" }}){% endif %}</span></div>
+    <div><span>Rank by pace</span><strong>{% if sales.rank %}#{{ sales.rank }}{% else %}—{% endif %}</strong>
+      <span class="muted">{% if sales.rank %}of {{ sales.ranked }} that sold{% endif %}{% if sales.vs_others %} · {{ sales.vs_others|floatformat:1 }}× the others' average ({{ sales.avg_others|floatformat:1 }}){% endif %}</span></div>
+  </div>
+  {% endwith %}
+
+  {% if sales.me.orders %}
+  <div class="cards">
+    {% if sales.by_size|length > 1 or results|length > 1 %}
+    <article class="card">
+      <h3>By size</h3>
+      <table class="data compact">
+        <thead><tr><th>Size</th><th class="n">Orders</th><th class="n">Units</th><th class="n">Item sales</th><th class="n">Share</th><th class="n">Margin</th></tr></thead>
+        <tbody>{% for g in sales.by_size %}
+          <tr><td>{{ g.name }}</td><td class="n">{{ g.orders }}</td><td class="n">{{ g.units }}</td><td class="n">{{ g.revenue|money }}</td><td class="n">{{ g.share|pct }}</td><td class="n">{{ g.margin|pct }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </article>
+    {% endif %}
+    <article class="card">
+      <h3>By colour</h3>
+      <table class="data compact">
+        <thead><tr><th>Colour</th><th class="n">Orders</th><th class="n">Units</th><th class="n">Item sales</th><th class="n">Share</th></tr></thead>
+        <tbody>{% for g in sales.by_color %}
+          <tr><td>{{ g.name }}</td><td class="n">{{ g.orders }}</td><td class="n">{{ g.units }}</td><td class="n">{{ g.revenue|money }}</td><td class="n">{{ g.share|pct }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </article>
+  </div>
+  {% endif %}
+
+  {% if sales.history %}
+  <details class="history" {% if sales.history|length <= 18 %}open{% endif %}>
+    <summary>Month by month, all time</summary>
+    <table class="data compact">
+      <thead><tr><th>Month</th><th class="n">Orders</th><th class="n">Units</th><th class="n">Item sales</th><th class="n" title="This product's share of the shop's item sales that month">Share of shop</th><th class="bar-col"></th></tr></thead>
+      <tbody>{% for g in sales.history %}
+        <tr><td>{{ g.name }}</td><td class="n">{{ g.orders }}</td><td class="n">{{ g.units }}</td><td class="n">{{ g.revenue|money }}</td><td class="n">{% if g.orders %}{{ g.share|pct }}{% else %}<span class="muted">—</span>{% endif %}</td>
+          <td class="bar-col"><span class="bar" style="width: {% widthratio g.orders sales.peak 100 %}%"></span></td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </details>
+  {% endif %}
+</section>

@@ -85,6 +85,17 @@
   - connector: set_variant filament_g, set_color_filament; get_product shows grams, colour costs
     and when the price came from Etsy
 
+- **v0.8.0 (2026-12-04), sales by product:**
+  - the Products page is one row per product (sizes inside, like Etsy) with its sales in any order
+    window (the same windows as Orders): orders, units, item sales, share, product profit, margin
+    and **pace** (orders per 30 days on sale), sortable; costs shown as ranges across sizes
+  - pace counts from the later of the window start and the day the item went on sale (its listing's
+    creation date, now pulled by the sync, or its first sale), so a new item compares fairly
+  - each order line gets its share of the order (by price × quantity) of item sales and product profit
+  - a product's page shows its sales by size and colour, its pace rank and multiple of the others'
+    average, and its whole history by month with its share of the shop
+  - connector: `product_sales`
+
 ## Next
 
 - [ ] **Pricing preview.** For a target margin at the sale price (e.g. 25% off), the regular price
@@ -93,6 +104,8 @@
 - [ ] **Pirate Ship refreshes.** Re-import monthly; USPS adjustments show up as changed costs.
 - [ ] **Multi-item quotes.** A calculator for any mix of items in one order.
 - [ ] **Monthly view page.** The data is in `monthly_summary` (v0.6.1); a page with a chart would help.
+- [ ] **Personalization.** Pin boards have a spot for it; Hex has the option but none sold yet.
+      Decide how a personalized item is costed (owner, 2026-12-04: "a whole other can of worms").
 
 ## Later
 

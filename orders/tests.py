@@ -731,6 +731,79 @@ class PirateShipTests(AnalysisTests):
         self.assertContains(bad, "shipment export")
 
 
+class SalesTests(AnalysisTests):
+    """Sales by product: each line's share of its order, and pace from the day an item went on sale."""
+    def setUp(self):
+        super().setUp()
+        self.belt = Product.objects.create(name="Belt rack", listing_id=777)
+        Variant.objects.create(product=self.belt, name="Standard", price=D("6"))
+
+    def all_rows(self, first=None, last=None):
+        from . import sales
+        return {g.name: g for g in sales.by_product(analysis.Analyzer().orders(analysis.receipts_qs()), first, last)}
+
+    def test_one_row_per_product_with_its_sales(self):
+        rows = self.all_rows()
+        mini = rows["Minifig"]
+        self.assertEqual((mini.orders, mini.units, mini.revenue, mini.profit), (1, 2, D("12.00"), D("7.00")))
+        self.assertEqual(mini.share, 1)
+        self.assertEqual(rows["Belt rack"].orders, 0)            # listed though it hasn't sold
+        sold = timezone.localtime(Receipt.objects.get().created).date()
+        self.assertEqual(mini.since, sold)                        # no listing date yet: its first sale
+        self.assertEqual(mini.days, (timezone.localdate() - sold).days + 1)
+        self.assertEqual(mini.pace, D(30) / mini.days)
+        self.assertEqual(mini.rank, 1)
+
+    def test_a_two_item_order_is_split_by_price(self):
+        two = dict(RECEIPT, receipt_id=3500000002, total_price=m(1800), discount_amt=m(0), subtotal=m(1800),
+                   transactions=[dict(RECEIPT["transactions"][0], transaction_id=9101, quantity=1, price=m(1200)),
+                                 {"transaction_id": 9102, "listing_id": 777, "title": "Belt rack", "quantity": 1,
+                                  "price": m(600), "shipping_cost": m(0), "sku": "", "variations": []},
+                                 {"transaction_id": 9103, "listing_id": 999, "title": "Custom thing", "quantity": 1,
+                                  "price": m(0), "shipping_cost": m(0), "sku": "", "variations": []}])
+        sync.save_receipt(two)
+        res = analysis.Analyzer().order(Receipt.objects.get(pk=3500000002))
+        rows = self.all_rows()
+        self.assertEqual(rows["Belt rack"].revenue, D("6.00"))
+        self.assertEqual(rows["Minifig"].revenue, D("24.00"))    # 12 from each order
+        self.assertEqual(round(rows["Belt rack"].profit, 6), round(res.product_profit / 3, 6))
+        self.assertIn("Custom thing", rows)                       # unlinked lines still show up
+        self.assertIsNone(rows["Custom thing"].product)
+
+    def test_pace_counts_from_the_listing_date(self):
+        from datetime import date
+        sold = timezone.localtime(Receipt.objects.get().created).date()
+        listed = sold - timedelta(days=9)
+        sync.save_listing(dict(LISTING, original_creation_timestamp=int(
+            timezone.make_aware(timezone.datetime.combine(listed, timezone.datetime.min.time())).timestamp()) + 3600))
+        self.assertEqual(timezone.localtime(Listing.objects.get(pk=555).created).date(), listed)
+        first = date(sold.year - 1, 1, 1)
+        mini = self.all_rows(first, sold)["Minifig"]
+        self.assertEqual((mini.since, mini.days, mini.partial), (listed, 10, True))
+        self.assertEqual(mini.pace, D(3))                         # 1 order in 10 days on sale
+        full = self.all_rows(listed + timedelta(days=5), sold)["Minifig"]
+        self.assertEqual((full.days, full.partial), (5, False))
+
+    def test_product_detail_by_size_colour_and_month(self):
+        from . import sales
+        every = analysis.Analyzer().orders(analysis.receipts_qs())
+        d = sales.product_detail(self.product, every, {r.receipt.pk for r in every}, None, None)
+        self.assertEqual([(g.name, g.units) for g in d["by_size"]], [("9 figs", 2)])
+        self.assertEqual([(g.name, g.orders) for g in d["by_color"]], [("Black", 1)])
+        self.assertEqual(d["history"][-1].orders, 1)              # newest month first; its first month last
+        self.assertEqual(d["history"][-1].share, 1)
+        self.assertEqual((d["rank"], d["ranked"]), (1, 1))
+
+    def test_pages_render_with_windows_and_sorts(self):
+        for url in [reverse("products"), reverse("products") + "?period=all&sort=pace",
+                    reverse("products") + "?period=last_n&n=5&sort=name&show=all",
+                    reverse("product", args=[self.product.pk]) + "?period=all",
+                    reverse("product", args=[self.belt.pk]) + "?period=last_year"]:
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 200, url)
+        self.assertContains(self.client.get(reverse("products") + "?period=all"), "2 sizes")
+
+
 class LoopTests(TempData):
     def test_tick_runs_requested_sync_and_nightly_export(self):
         connected(sync_requested=True)

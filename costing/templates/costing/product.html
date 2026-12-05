@@ -2,7 +2,7 @@
 {% load costing_extras %}
 {% block title %}{{ product.name }}{% endblock %}
 {% block content %}
-<p class="crumbs"><a href="{% url 'products' %}">← All products</a></p>
+<p class="crumbs"><a href="{% url 'products' %}{% if keep %}?{{ keep }}{% endif %}">← All products</a></p>
 
 <section class="product-head">
   {% listing_image product.listing_id "full" as etsy_img %}{% include "costing/_photo.html" with obj=product kind="product" fallback=etsy_img %}
@@ -24,6 +24,8 @@
   </div>
 </section>
 
+{% include "costing/_sales.html" %}
+
 {% if results|length > 1 %}
 <div class="table-wrap">
 <table class="data compact">
@@ -31,7 +33,7 @@
   <tbody>
   {% for r in results %}
     <tr class="{% if r.variant.pk == chosen.variant.pk %}chosen{% endif %}">
-      <td><a href="?v={{ r.variant.pk }}#breakdown">{{ r.variant.name }}</a></td>
+      <td><a href="?v={{ r.variant.pk }}{% if keep %}&amp;{{ keep }}{% endif %}#breakdown">{{ r.variant.name }}</a></td>
       <td class="n">{{ r.price|money }}</td>
       <td class="n">{% if r.sale_pct %}{{ r.sale_price|money }}{% else %}<span class="muted">no sale</span>{% endif %}</td>
       <td class="n">{{ r.cost.total|money }}</td>
@@ -49,7 +51,7 @@
 <section id="breakdown">
   {% if results|length > 1 %}
   <nav class="tabs" aria-label="Variant">
-    {% for r in results %}<a href="?v={{ r.variant.pk }}#breakdown" {% if r.variant.pk == chosen.variant.pk %}aria-current="true"{% endif %}>{{ r.variant.name }}</a>{% endfor %}
+    {% for r in results %}<a href="?v={{ r.variant.pk }}{% if keep %}&amp;{{ keep }}{% endif %}#breakdown" {% if r.variant.pk == chosen.variant.pk %}aria-current="true"{% endif %}>{{ r.variant.name }}</a>{% endfor %}
   </nav>
   {% endif %}
 

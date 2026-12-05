@@ -6,9 +6,11 @@
   <div>
     <h1>Products</h1>
     <p class="lede">
-      {{ ready }} of {{ results|length }} variant{{ results|length|pluralize }} fully costed.
-      Profit columns are at the {% if shop.sale_pct %}sale price{% else %}regular price{% endif %}.
-      Click a column to sort.
+      One row per product, like Etsy. Sales are from real orders in the window: each item's share of its order's
+      item sales (after discounts) and product profit (after fees, kit, packaging and free-shipping labels).
+      <em>Pace</em> is orders per 30 days while the item was for sale in the window, so a new item compares
+      fairly with old ones. Costs are estimates {% if shop.sale_pct %}at the sale price{% else %}at the regular price{% endif %};
+      sizes are inside each product. Click a column to sort.
     </p>
   </div>
   <details class="add-box">
@@ -21,6 +23,23 @@
   </details>
 </div>
 
+<form method="get" class="period-form">
+  <label class="muted" for="period">Show</label>
+  <select id="period" name="period">
+    {% for key, label in periods %}<option value="{{ key }}" {% if key == period %}selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  <label class="period-n">N <input type="number" name="n" min="1" max="5000" value="{{ n }}" class="w-num"></label>
+  <label class="period-dates">From <input type="date" name="start" value="{{ start }}"></label>
+  <label class="period-dates">to <input type="date" name="end" value="{{ end }}"></label>
+  <label class="muted" for="sort">Sort by</label>
+  <select id="sort" name="sort">
+    {% for key, label in sorts %}<option value="{{ key }}" {% if key == sort %}selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  {% if show_all %}<input type="hidden" name="show" value="all">{% endif %}
+  <button class="btn small">Show</button>
+</form>
+<p class="range-label"><strong>{{ range_label }}</strong> · {{ total.orders }} order{{ total.orders|pluralize }} · {{ total.units }} item{{ total.units|pluralize }} · {{ total.revenue|money }} item sales · {{ total.profit|money }} product profit ({{ total.margin|pct }})</p>
+
 {% if ctx.kit.warnings %}
 <p class="msg warning">The order kit has supplies with no purchase price yet, so order profits are too high. <a href="{% url 'packaging' %}#kit">Check the kit</a>.</p>
 {% endif %}
@@ -31,39 +50,46 @@
     <tr>
       <th class="photo-col"></th>
       <th data-sort="text">Product</th>
-      <th data-sort="text">Variant</th>
+      <th data-sort="num" class="n">Orders</th>
+      <th data-sort="num" class="n">Units</th>
+      <th data-sort="num" class="n">Item sales</th>
+      <th data-sort="num" class="n" title="Share of the window's item sales">Share</th>
+      <th data-sort="num" class="n">Product profit</th>
+      <th data-sort="num" class="n" title="Product profit / item sales, from real orders">Margin</th>
+      <th data-sort="num" class="n" title="Orders per 30 days while it was for sale in this window">Pace</th>
       <th data-sort="num" class="n">Price</th>
-      <th data-sort="num" class="n">Sale price</th>
       <th data-sort="num" class="n">Unit cost</th>
-      <th data-sort="num" class="n">Item profit</th>
-      <th data-sort="num" class="n">Margin</th>
-      <th data-sort="num" class="n" title="An order containing just this one item">1-item order</th>
+      <th data-sort="num" class="n" title="Estimated item margin {% if shop.sale_pct %}at the sale price{% else %}at the regular price{% endif %}">Est. margin</th>
       <th data-sort="num">Missing</th>
     </tr>
   </thead>
   <tbody>
-  {% for r in results %}
+  {% for g in rows %}{% with c=g.costing %}
     <tr>
-      <td class="photo-col">{% if r.product.photo %}<img class="thumb" src="{{ r.product.photo.url }}" alt="" loading="lazy">{% else %}{% listing_image r.product.listing_id as etsy_img %}{% if etsy_img %}<img class="thumb" src="{{ etsy_img }}" alt="" loading="lazy" referrerpolicy="no-referrer" title="Photo from the Etsy listing">{% else %}<span class="thumb empty"></span>{% endif %}{% endif %}</td>
-      <td data-v="{{ r.product.name }}"><a href="{% url 'product' r.product.pk %}?v={{ r.variant.pk }}">{{ r.product.name }}</a>{% if not r.product.active %} <span class="badge">hidden</span>{% endif %}</td>
-      <td data-v="{{ r.variant.name }}">{{ r.variant.name }}</td>
-      <td class="n" data-v="{{ r.price|sortkey }}">{{ r.price|money }}</td>
-      <td class="n" data-v="{{ r.sale_price|sortkey }}">{% if r.sale_pct %}{{ r.sale_price|money }}{% else %}<span class="muted">no sale</span>{% endif %}</td>
-      <td class="n" data-v="{{ r.cost.total|sortkey }}">{% if "no recipe" in r.flags %}—{% else %}{{ r.cost.total|money }}{% endif %}</td>
-      <td class="n strong {% if r.item.profit < 0 %}neg{% endif %}" data-v="{{ r.item.profit|sortkey }}">{{ r.item.profit|money }}</td>
-      <td class="n" data-v="{{ r.item.margin|sortkey }}">{{ r.item.margin|pct }}</td>
-      <td class="n strong {% if r.order.profit < 0 %}neg{% endif %}" data-v="{{ r.order.profit|sortkey }}">{{ r.order.profit|money }}</td>
-      <td data-v="{{ r.flags|length }}">{% for f in r.flags %}<span class="badge warn">{{ f }}</span> {% empty %}<span class="ok">✓</span>{% endfor %}</td>
+      <td class="photo-col">{% if g.product %}{% if g.product.photo %}<img class="thumb" src="{{ g.product.photo.url }}" alt="" loading="lazy">{% else %}{% listing_image g.product.listing_id as etsy_img %}{% if etsy_img %}<img class="thumb" src="{{ etsy_img }}" alt="" loading="lazy" referrerpolicy="no-referrer" title="Photo from the Etsy listing">{% else %}<span class="thumb empty"></span>{% endif %}{% endif %}{% else %}<span class="thumb empty"></span>{% endif %}</td>
+      <td data-v="{{ g.name }}">{% if g.product %}<a href="{% url 'product' g.product.pk %}{% if keep %}?{{ keep }}{% endif %}">{{ g.name }}</a>{% if c and c.variants > 1 %} <span class="badge" title="Sizes or bundles, costed separately">{{ c.variants }} sizes</span>{% endif %}{% if not g.product.active %} <span class="badge">hidden</span>{% endif %}{% else %}{{ g.name }} <a class="badge warn" href="{% url 'etsy' %}#unlinked">not linked</a>{% endif %}</td>
+      <td class="n" data-v="{{ g.orders }}">{{ g.orders }}</td>
+      <td class="n" data-v="{{ g.units }}">{{ g.units }}</td>
+      <td class="n strong" data-v="{{ g.revenue|sortkey }}">{{ g.revenue|money }}</td>
+      <td class="n" data-v="{{ g.share|sortkey }}">{% if g.orders %}{{ g.share|pct }}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td class="n {% if g.profit < 0 %}neg{% endif %}" data-v="{{ g.profit|sortkey }}">{{ g.profit|money }}</td>
+      <td class="n" data-v="{{ g.margin|sortkey }}">{{ g.margin|pct }}</td>
+      <td class="n" data-v="{% if g.orders %}{{ g.pace|sortkey }}{% endif %}" title="{{ g.orders }} order{{ g.orders|pluralize }} in {{ g.days|default:'?' }} day{{ g.days|pluralize }} on sale{% if g.since %} (on sale since {{ g.since|date:'M j, Y' }}){% endif %}">{% if g.orders and g.pace is not None %}{{ g.pace|floatformat:1 }}{% if g.rank and g.rank <= 3 %} <span class="badge">#{{ g.rank }}</span>{% endif %}{% if g.partial %}<span class="line-detail">since {{ g.since|date:"M j" }}</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td class="n" data-v="{{ c.price|low }}">{% if c %}{{ c.price|moneyrange }}{% else %}—{% endif %}</td>
+      <td class="n" data-v="{{ c.cost|low }}">{% if c %}{{ c.cost|moneyrange }}{% else %}—{% endif %}</td>
+      <td class="n" data-v="{{ c.margin|low }}">{% if c %}{{ c.margin|pctrange }}{% else %}—{% endif %}</td>
+      <td data-v="{{ c.flags|length }}">{% if c %}{% for f in c.flags %}<span class="badge warn">{{ f }}</span> {% empty %}<span class="ok">✓</span>{% endfor %}{% endif %}</td>
     </tr>
-  {% empty %}
-    <tr><td colspan="10" class="empty-row">No products yet. Add one above.</td></tr>
+  {% endwith %}{% empty %}
+    <tr><td colspan="13" class="empty-row">No products yet. Add one above.</td></tr>
   {% endfor %}
   </tbody>
 </table>
 </div>
 
 <p class="footnote">
-  {% if show_all %}<a href="{% url 'products' %}">Hide hidden products</a>
-  {% elif hidden %}{{ hidden }} hidden product{{ hidden|pluralize }}. <a href="?show=all">Show them</a>{% endif %}
+  {{ ready }} of {{ variants }} size{{ variants|pluralize }} fully costed.
+  {% if show_all %}<a href="?{{ hide_query }}">Hide hidden products</a>
+  {% elif hidden %}{{ hidden }} hidden product{{ hidden|pluralize }}. <a href="?{{ show_query }}">Show them</a>{% endif %}
 </p>
 {% endblock %}

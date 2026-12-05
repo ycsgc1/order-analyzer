@@ -70,3 +70,26 @@ def sortkey(v):
     if v is None:
         return ""
     return str(v)
+
+
+@register.filter
+def moneyrange(span):
+    """(low, high) -> "$7.00–$12.00", or one amount when they're equal; '—' when not set."""
+    if not span:
+        return "—"
+    lo, hi = span
+    return money(lo) if lo == hi else f"{money(lo)}–{money(hi)}"
+
+
+@register.filter
+def pctrange(span):
+    if not span:
+        return "—"
+    lo, hi = (pct(v) for v in span)
+    return lo if lo == hi else f"{lo}–{hi}"
+
+
+@register.filter
+def low(span):
+    """The low end of a (low, high) pair, for sorting."""
+    return "" if not span else str(span[0])

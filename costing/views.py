@@ -8,7 +8,7 @@ from django.db.models import Max
 from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.http import url_has_allowed_host_and_scheme, urlencode
 from django.views.decorators.http import require_POST
 
 from . import engine, photos, portability
@@ -110,14 +110,66 @@ def scenario(request):
 
 
 # ---------------------------------------------------------------- products
+def span(values):
+    """(lowest, highest) of the values that are set, or None."""
+    vals = [v for v in values if v is not None]
+    return (min(vals), max(vals)) if vals else None
+
+
+def costing_summary(results) -> dict:
+    """Product id -> its variants' costing, collapsed into one row (ranges across sizes)."""
+    by = {}
+    for r in results:
+        by.setdefault(r.product.pk, []).append(r)
+    out = {}
+    for pid, rs in by.items():
+        flags = []
+        for r in rs:
+            flags += [f for f in r.flags if f not in flags]
+        out[pid] = {
+            "variants": len(rs), "first": rs[0], "flags": flags, "ready": sum(1 for r in rs if not r.flags),
+            "price": span(r.price for r in rs), "sale_price": span(r.sale_price for r in rs),
+            "sale_pct": rs[0].sale_pct,
+            "cost": span(None if "no recipe" in r.flags else r.cost.total for r in rs),
+            "margin": span(r.item.margin if r.item else None for r in rs),
+            "order_profit": span(r.order.profit if r.order else None for r in rs),
+        }
+    return out
+
+
+def period_args(request) -> dict:
+    g = request.GET
+    return {k: g.get(k) for k in ("period", "n", "start", "end", "month") if g.get(k)}
+
+
 def products(request):
+    from orders import analysis, periods, sales        # late import: orders depends on costing
     ctx = engine.Context()
-    show_all = request.GET.get("show") == "all"
-    results = ctx.all_results(include_inactive=show_all)
-    ready = sum(1 for r in results if not r.flags)
+    g = request.GET
+    show_all = g.get("show") == "all"
+    costing = costing_summary(ctx.all_results(include_inactive=show_all))
+    w = periods.select(analysis.receipts_qs(), g.get("period", ""), g.get("start"), g.get("end"), g.get("n"),
+                       g.get("month", ""))
+    results = analysis.Analyzer().orders(w.qs)
+    rows = sales.by_product(results, w.first, w.last, include_hidden=show_all)
+    sort = g.get("sort") if g.get("sort") in sales.SORT_LABELS else sales.DEFAULT_SORT
+    rows = sales.sort_rows(rows, sort)
+    for row in rows:
+        row.costing = costing.get(row.product.pk) if row.product else None
+    counted = [r for r in results if r.counted]
+    total = {"orders": len(counted), "units": sum(r.units for r in counted),
+             "revenue": sum((r.revenue for r in counted), analysis.ZERO),
+             "profit": sum((r.product_profit for r in counted), analysis.ZERO)}
+    total["margin"] = total["profit"] / total["revenue"] if total["revenue"] else None
+    keep = period_args(request)
     return render(request, "costing/products.html", {
-        "results": results, "ready": ready, "show_all": show_all, "ctx": ctx,
+        "rows": rows, "total": total, "show_all": show_all, "ctx": ctx,
+        "ready": sum(c["ready"] for c in costing.values()), "variants": sum(c["variants"] for c in costing.values()),
         "hidden": Product.objects.filter(active=False).count(), "new_form": NewProductForm(),
+        "range_label": w.label, "period": w.period, "periods": periods.PERIODS, "n": w.n or 100,
+        "start": g.get("start", ""), "end": g.get("end", ""), "sort": sort, "sorts": sales.SORTS,
+        "keep": urlencode(keep), "show_query": urlencode({**keep, "sort": sort, "show": "all"}),
+        "hide_query": urlencode({**keep, "sort": sort}),
     })
 
 
@@ -157,7 +209,18 @@ def product(request, pk):
         else:
             grid.append({"row": row, "base": row.base_qty, "cells": [(v, cells.get(v.id)) for v in variants]})
 
+    from orders import analysis, periods, sales        # late import: orders depends on costing
+    g = request.GET
+    w = periods.select(analysis.receipts_qs(), g.get("period", ""), g.get("start"), g.get("end"), g.get("n"),
+                       g.get("month", ""))
+    window_ids = {r.pk for r in w.qs} if isinstance(w.qs, list) else set(w.qs.values_list("pk", flat=True))
+    every = analysis.Analyzer().orders(analysis.receipts_qs())
+    detail = sales.product_detail(product, every, window_ids, w.first, w.last)
+
     return render(request, "costing/product.html", {
+        "sales": detail, "range_label": w.label, "period": w.period, "periods": periods.PERIODS,
+        "n": w.n or 100, "start": g.get("start", ""), "end": g.get("end", ""), "v": g.get("v", ""),
+        "keep": urlencode(period_args(request)),
         "product": product, "variants": variants, "results": results, "chosen": chosen, "pairs": pairs,
         "single": single, "grid": grid, "supplies": supply_choices(), "packages": Package.objects.all(),
         "form": ProductForm(instance=product), "ctx": ctx,
