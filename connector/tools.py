@@ -17,11 +17,12 @@ from typing import Callable
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count, Max, Sum
+from django.utils import timezone
 
 from costing import calc, engine, photos
 from costing.models import (ColorFilament, KitLine, Package, PackageLine, Product, Purchase, RecipeCell, RecipeRow,
                             ShopSettings, Supply, Variant)
-from orders import analysis, ledger, periods, pirateship, sales
+from orders import analysis, ledger, packing, periods, pirateship, sales
 from orders.models import (EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Receipt, ReceiptItem,
                            Shipment, SyncRun)
 
@@ -71,6 +72,11 @@ def dec(value, label, minimum=Decimal("0"), positive=False) -> Decimal | None:
     if positive and d <= 0:
         raise ToolError(f"{label} has to be more than 0")
     return d
+
+
+def day(dt) -> str | None:
+    """A timestamp as the shop's own date (America/New_York, like Etsy shows it), not the UTC date."""
+    return timezone.localtime(dt).date().isoformat() if dt else None
 
 
 def get(source, pk, label):
@@ -131,7 +137,7 @@ def variant_row(r: engine.VariantResult):
 
 def order_row(o: analysis.OrderResult):
     rc = o.receipt
-    return {"receipt_id": rc.receipt_id, "date": rc.created.date().isoformat(), "buyer": rc.buyer_name,
+    return {"receipt_id": rc.receipt_id, "date": day(rc.created), "buyer": rc.buyer_name,
             "status": rc.status, "items": [{"title": ir.item.title, "quantity": ir.item.quantity,
                                             "unit_price": money(ir.item.price),
                                             "variations": ir.item.variation_text,
@@ -393,10 +399,10 @@ def get_order(args, key):
                               "match": ir.how or None, "unit_cost": money(ir.unit_cost)} for ir in o.items],
             "payments": [snap(p, ["payment_id", "status", "amount_gross", "amount_fees", "amount_net",
                                   "adjusted_gross", "adjusted_fees", "adjusted_net"]) for p in rc.payments.all()],
-            "ledger": [{"entry_id": e.entry_id, "date": e.created.date().isoformat(), "type": e.ledger_type,
+            "ledger": [{"entry_id": e.entry_id, "date": day(e.created), "type": e.ledger_type,
                         "description": e.description, "amount": money(e.amount), "reference": f"{e.reference_type} {e.reference_id}"}
                        for e in rc.ledger.all()],
-            "pirate_ship_labels": [{"tracking": sh.tracking, "date": sh.created.date().isoformat(),
+            "pirate_ship_labels": [{"tracking": sh.tracking, "date": day(sh.created),
                                     "saved_package": sh.saved_package, "cost": money(sh.cost), "status": sh.status,
                                     "counted": sh.counts, "matched_by": sh.match} for sh in o.labels]}
 
@@ -436,8 +442,10 @@ def etsy_status(args, key):
       "electricity, printer watts, labour). Change them with update_settings.")
 def get_settings(args, key):
     s = ShopSettings.load()
-    return {f.name: (None if getattr(s, f.name) is None else str(getattr(s, f.name)))
-            for f in ShopSettings._meta.concrete_fields if f.name != "id"}
+    out = {f.name: (None if getattr(s, f.name) is None else str(getattr(s, f.name)))
+           for f in ShopSettings._meta.concrete_fields if f.name not in ("id", "slip_logo")}
+    out["slip_logo"] = "set" if s.slip_logo else None
+    return out
 
 
 @tool("list_changes", "The latest edits made through this connector, newest first, with before/after values.",
@@ -484,40 +492,90 @@ def update_supply(args, key):
     return {"supply_id": s.pk, **snap(s, ["name", "unit", "category", "notes"])}
 
 
-SETTINGS = {f.name: f for f in ShopSettings._meta.concrete_fields if f.name != "id"}
-SETTING_SWITCHES = ("offsite_ads_on", "share_save_on")
-OPTIONAL_COSTS = ("filament_waste_pct", "electricity_rate", "printer_watts", "labour_rate")
+SETTINGS = {f.name: f for f in ShopSettings._meta.concrete_fields if f.name not in ("id", "slip_logo")}
+SETTING_TYPES = {name: f.get_internal_type() for name, f in SETTINGS.items()}
+SETTING_SCHEMA = {"BooleanField": {"type": "boolean"}, "CharField": STR, "TextField": STR}
 
 
 @tool("update_settings", "Change shop settings. Optional cost rates: filament_waste_pct (% added to filament), "
       "electricity_rate ($ per kWh, the marginal rate from the power bill), printer_watts (average while printing; "
-      "include idle draw if the printer stays on), labour_rate ($ per hour); null switches one off. Etsy fee rates "
-      "(transaction_pct, processing_pct, processing_fixed, listing_fee, offsite_ads_pct, offsite_ads_cap, "
-      "share_save_pct, sales_tax_pct) and the sale (sale_pct, offsite_ads_on, share_save_on) change every profit "
-      "number: change those only when the owner asks. Percents are percents (6.5 = 6.5%). Logged with before/after.",
-      {**{name: ({"type": "boolean"} if name in SETTING_SWITCHES else NUM) for name in SETTINGS}}, write=True)
+      "include idle draw if the printer stays on), labour_rate ($ per hour); null switches one off. Packing slips: "
+      "slip_from (return address, one line per line), slip_coupon_title / slip_coupon_text (the coupon box), "
+      "slip_footer, slip_photos, slip_gift_prices, and slip_logo_base64 (a PNG/JPEG file; empty string removes it). "
+      "Etsy fee rates (transaction_pct, processing_pct, processing_fixed, listing_fee, offsite_ads_pct, "
+      "offsite_ads_cap, share_save_pct, sales_tax_pct) and the sale (sale_pct, offsite_ads_on, share_save_on) change "
+      "every profit number: change those only when the owner asks. Percents are percents (6.5 = 6.5%). Logged.",
+      {**{name: SETTING_SCHEMA.get(t, NUM) for name, t in SETTING_TYPES.items()}, "slip_logo_base64": STR},
+      write=True)
 def update_settings(args, key):
     s = ShopSettings.load()
     fields = [f for f in SETTINGS if f in args]
-    if not fields:
+    logo = args.get("slip_logo_base64")
+    if not fields and logo is None:
         raise ToolError("Nothing to change")
     before = snap(s, fields)
     for f in fields:
-        if f in SETTING_SWITCHES:
+        kind = SETTING_TYPES[f]
+        if kind == "BooleanField":
             setattr(s, f, bool(args[f]))
-            continue
-        value = dec(args[f], f)
-        if value is None and not SETTINGS[f].null:
-            raise ToolError(f"{f} can't be blank (it's an Etsy rate; use 0 for none)")
-        if value is not None and f.endswith("_pct") and value > 100:
-            raise ToolError(f"{f} is a percent and can't be over 100")
-        setattr(s, f, value)
+        elif kind in ("CharField", "TextField"):
+            setattr(s, f, str(args[f] or "").strip())
+        else:
+            value = dec(args[f], f)
+            if value is None and not SETTINGS[f].null:
+                raise ToolError(f"{f} can't be blank (it's an Etsy rate; use 0 for none)")
+            if value is not None and f.endswith("_pct") and value > 100:
+                raise ToolError(f"{f} is a percent and can't be over 100")
+            setattr(s, f, value)
+    if logo is not None:
+        before["slip_logo"] = "set" if s.slip_logo else None
+        try:
+            s.slip_logo = packing.logo_png(photos.decode_base64(logo)) if logo else ""
+        except (photos.PhotoError, packing.SlipError) as e:
+            raise ToolError(str(e))
     save_checked(s)
     s.refresh_from_db()
     after = snap(s, fields)
+    if logo is not None:
+        after["slip_logo"] = "set" if s.slip_logo else None
     log(key, "update_settings", "settings", "Changed settings: " + ", ".join(
-        f"{f} {before[f]} → {after[f]}" for f in fields), before, after)
+        f"{f} {before[f]!r} → {after[f]!r}" for f in after), before, after)
     return {"changed": after, "settings": get_settings({}, key)}
+
+
+def mask(lines: list[str]) -> list[str]:
+    return [f"<{len(ln)} characters>" for ln in lines]
+
+
+@tool("packing_slip", "What an order's 4 x 6 packing slip prints, field by field, as Etsy's own slip has them: ship-to, "
+      "scheduled ship date, order number and date, buyer, payment and shipping method, items with options, quantity "
+      "and price, totals, notes and gift message, coupon and footer. Buyer details (address, email, notes) are masked "
+      "unless include_personal is true: only ask for them when the owner needs them. etsy_fields lists the keys Etsy "
+      "sent (no values), for checking what a slip could show. The PDF itself is at pdf_path in the app.",
+      {"receipt_id": INT, "include_personal": {"type": "boolean"}}, ["receipt_id"])
+def packing_slip(args, key):
+    rc = get(Receipt.objects.prefetch_related("items"), args["receipt_id"], "order")
+    sl = packing.build(rc, fetch_images=False)
+    personal = bool(args.get("include_personal"))
+    show = (lambda x: x) if personal else mask
+    raw = rc.raw or {}
+    txs = raw.get("transactions") or []
+    return {
+        "receipt_id": rc.pk, "pdf_path": f"/orders/{rc.pk}/packing-slip.pdf",
+        "ship_to": show(sl.ship_to), "scheduled_to_ship_by": sl.ship_by.isoformat() if sl.ship_by else None,
+        "from": sl.from_lines, "order_date": sl.order_date.isoformat(), "buyer": show(sl.buyer),
+        "payment_method": sl.payment, "shipping_method": sl.shipping_method,
+        "items": [{"title": i.title, "options": i.options, "quantity": i.quantity, "price": money(i.price)}
+                  for i in sl.items],
+        "totals": [{"label": t, "amount": money(v)} for t, v, _ in sl.totals], "prices_shown": sl.show_prices,
+        "is_gift": sl.is_gift, "notes": [{"label": t, "text": x if personal else f"<{len(x)} characters>"}
+                                         for t, x in sl.notes],
+        "coupon": {"title": sl.coupon_title, "text": sl.coupon_text}, "footer": sl.footer,
+        "etsy_fields": {"receipt": sorted(raw), "transaction": sorted({k for t in txs for k in t})},
+        "etsy_values": {"payment_method": raw.get("payment_method"),
+                        "transactions": [{k: t.get(k) for k in ("shipping_method", "shipping_upgrade", "expected_ship_date",
+                                                               "shipping_cost", "quantity")} for t in txs]},
+    }
 
 
 @tool("add_purchase", "Record buying a supply. `quantity` is in the supply's unit (a 1 kg spool is 1000 for a "
@@ -882,7 +940,7 @@ def ps_summary_json(s: dict) -> dict:
 def pirate_ship_summary(args, key):
     out = ps_summary_json(pirateship.summary())
     if args.get("include_unmatched"):
-        out["unmatched_labels"] = [{"tracking": sh.tracking, "date": sh.created.date().isoformat(),
+        out["unmatched_labels"] = [{"tracking": sh.tracking, "date": day(sh.created),
                                     "saved_package": sh.saved_package, "cost": money(sh.cost), "status": sh.status,
                                     "source": sh.source} for sh in Shipment.objects.filter(receipt_id=None)[:500]]
     return out

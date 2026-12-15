@@ -93,6 +93,33 @@ class MCPTests(TestCase):
         self.assertIn("No product", data)
 
     # ------------------------------------------------------------ edits
+    def test_packing_slip_masks_buyer_details_and_slip_settings_update(self):
+        import base64
+        import io
+        from PIL import Image
+        from costing.models import ShopSettings
+        from orders import sync
+        from orders.tests import RECEIPT
+        sync.save_receipt(dict(RECEIPT, formatted_address="Pat Buyer\n1 Main St", buyer_email="pat@example.com"))
+        data, err = self.call("packing_slip", receipt_id=RECEIPT["receipt_id"])
+        self.assertFalse(err, data)
+        self.assertEqual(data["ship_to"], ["<9 characters>", "<9 characters>"])
+        self.assertNotIn("pat@example.com", json.dumps(data))
+        self.assertIn("formatted_address", data["etsy_fields"]["receipt"])
+        data, _ = self.call("packing_slip", receipt_id=RECEIPT["receipt_id"], include_personal=True)
+        self.assertEqual(data["ship_to"], ["Pat Buyer", "1 Main St"])
+        buf = io.BytesIO()
+        Image.new("L", (200, 50), 0).save(buf, "PNG")
+        data, err = self.call("update_settings", slip_from="Shop\n1 Road", slip_photos=False,
+                              slip_logo_base64=base64.b64encode(buf.getvalue()).decode())
+        self.assertFalse(err, data)
+        s = ShopSettings.load()
+        self.assertEqual((s.slip_from, s.slip_photos, bool(s.slip_logo)), ("Shop\n1 Road", False, True))
+        self.assertEqual(data["settings"]["slip_logo"], "set")
+        self.assertTrue(self.call("update_settings", slip_logo_base64="bm90IGFuIGltYWdl")[1])
+        self.assertFalse(self.call("update_settings", slip_logo_base64="")[1])
+        self.assertEqual(ShopSettings.load().slip_logo, "")
+
     def test_update_settings_is_checked_and_logged(self):
         from costing.models import ShopSettings
         data, err = self.call("update_settings", electricity_rate="0.343", printer_watts=210)

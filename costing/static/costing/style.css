@@ -250,3 +250,6 @@ pre.copy { background: var(--surface); border: 1px solid var(--line); border-rad
 .history summary { cursor: pointer; font-weight: 600; margin: .4rem 0; }
 .bar-col { width: 35%; min-width: 6rem; }
 .bar { display: block; height: .7rem; min-width: 1px; background: var(--accent); border-radius: 3px; }
+
+/* packing slips */
+.slip-logo { display: block; max-width: 240px; max-height: 70px; background: #fff; padding: 4px; border: 1px solid var(--line); border-radius: 6px; margin: .3rem 0; }

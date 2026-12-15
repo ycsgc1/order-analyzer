@@ -8,6 +8,7 @@
   {{ receipt.created|date:"M j, Y, g:i a" }} · {{ receipt.buyer_name }}{% if receipt.city %}, {{ receipt.city }}{% endif %}{% if receipt.state %} {{ receipt.state }}{% endif %}
   · <span class="badge">{{ receipt.status|default:"unknown status" }}</span>
   · <a href="{{ receipt.etsy_url }}" target="_blank" rel="noopener">Open on Etsy ↗</a>
+  · <a href="{% url 'packing_slip' receipt.pk %}" target="_blank" rel="noopener">Packing slip (4×6 PDF)</a>
 </p>
 {% if r.flags %}<p class="msg warning">{% for f in r.flags %}<span class="badge warn">{{ f }}</span> {% endfor %}</p>{% endif %}
 

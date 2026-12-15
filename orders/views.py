@@ -3,6 +3,7 @@ from datetime import date, timedelta
 
 from django.conf import settings
 from django.contrib import messages
+from django.http import HttpResponse
 from django.db.models import Count, Sum
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -11,7 +12,7 @@ from django.views.decorators.http import require_POST
 
 from costing.models import Package, Product, Variant
 
-from . import analysis, ledger, periods, pirateship
+from . import analysis, ledger, packing, periods, pirateship
 from .etsy import Client, EtsyError
 from .models import (EtsyConnection, ItemLink, LedgerEntry, Listing, OrderPackage, Receipt, ReceiptItem, Shipment,
                      SyncRun)
@@ -40,6 +41,7 @@ def orders(request):
         "results": results, "totals": totals, "range_label": w.label, "period": w.period,
         "periods": periods.PERIODS, "n": w.n or 100, "start": g.get("start", ""), "end": g.get("end", ""),
         "conn": EtsyConnection.load(), "unlinked": sum(1 for r in results if "item not linked" in r.flags),
+        "to_pack": len(packing.open_orders()),
     })
 
 
@@ -91,6 +93,32 @@ def unlink(request, pk):
     ItemLink.objects.filter(pk=pk).delete()
     messages.success(request, "Link removed.")
     return redirect(reverse("etsy") + "#links")
+
+
+# ---------------------------------------------------------------- packing slips
+def pdf_response(data: bytes, name: str) -> HttpResponse:
+    resp = HttpResponse(data, content_type="application/pdf")
+    resp["Content-Disposition"] = f'inline; filename="{name}"'
+    resp["Cache-Control"] = "no-store"          # buyer addresses: never cached by a browser or proxy
+    return resp
+
+
+def packing_slip(request, pk):
+    receipt = get_object_or_404(Receipt.objects.prefetch_related("items"), pk=pk)
+    return pdf_response(packing.pdf_for([receipt]), f"packing-slip-{pk}.pdf")
+
+
+def packing_slips(request):
+    """?ids=1,2,3 for those orders; otherwise every paid order not yet shipped, oldest first."""
+    ids = [int(x) for x in request.GET.get("ids", "").split(",") if x.strip().isdigit()]
+    if ids:
+        receipts = list(Receipt.objects.filter(pk__in=ids).prefetch_related("items").order_by("created"))
+    else:
+        receipts = packing.open_orders()
+    if not receipts:
+        messages.info(request, "No orders are waiting to ship.")
+        return redirect("orders")
+    return pdf_response(packing.pdf_for(receipts), f"packing-slips-{timezone.localdate():%Y-%m-%d}.pdf")
 
 
 # ---------------------------------------------------------------- pirate ship

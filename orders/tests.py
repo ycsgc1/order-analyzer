@@ -804,6 +804,112 @@ class SalesTests(AnalysisTests):
         self.assertContains(self.client.get(reverse("products") + "?period=all"), "2 sizes")
 
 
+class PackingSlipTests(AnalysisTests):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch("orders.packing.thumbnail", return_value=None)     # never fetch listing photos
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    SLIP_FIELDS = {"formatted_address": "Pat Buyer\n1 Main St\nALBANY, NY 12207-1234\nUnited States",
+                   "payment_method": "cc", "buyer_email": "pat@example.com", "message_from_buyer": "Black plate please",
+                   "total_vat_cost": m(0)}
+
+    def save(self, **extra):
+        tx = dict(RECEIPT["transactions"][0], shipping_method="USPS First-Class Mail",
+                  expected_ship_date=1764600000, **extra.pop("tx", {}))
+        sync.save_receipt(dict(RECEIPT, **self.SLIP_FIELDS, transactions=[tx], **extra))
+        return Receipt.objects.get(pk=RECEIPT["receipt_id"])
+
+    def test_every_etsy_field_is_on_the_slip(self):
+        from . import packing
+        sl = packing.build(self.save(), shop_name="3DMountables")
+        self.assertEqual(sl.ship_to, ["Pat Buyer", "1 Main St", "ALBANY, NY 12207-1234", "United States"])
+        self.assertEqual((sl.shop_url, sl.shipping_method, sl.payment, sl.buyer),
+                         ("3dmountables.etsy.com", "USPS First-Class Mail", "Paid via Etsy Payments", ["pat@example.com"]))
+        self.assertEqual(sl.ship_by, packing.local_date(1764600000))
+        self.assertEqual(sl.order_date, timezone.localtime(Receipt.objects.get().created).date())
+        self.assertEqual([(i.title, i.options, i.quantity, i.price) for i in sl.items],
+                         [("Minifigure Wall Display", ["Size: 9 figs", "Primary color: Black"], 2, D("8.00"))])
+        self.assertEqual([(t, v) for t, v, _ in sl.totals],
+                         [("Item total", D("16.00")), ("Shop discount", D("-4.00")), ("Subtotal", D("12.00")),
+                          ("Tax", D("1.00")), ("Shipping total", D("3.99")), ("Order total", D("16.99"))])
+        self.assertEqual(sl.notes, [("Note from buyer", "Black plate please")])
+        self.assertTrue(sl.show_prices)
+
+    def test_free_shipping_shows_the_discount_like_etsy(self):
+        from . import packing
+        rc = self.save(total_shipping_cost=m(0), grandtotal=m(1300), tx={"shipping_cost": m(847)})
+        totals = {t: v for t, v, _ in packing.build(rc, shop_name="x").totals}
+        self.assertEqual((totals["Shipping total"], totals["Shipping discount"], totals["Order total"]),
+                         (D("8.47"), D("-8.47"), D("13.00")))
+
+    def test_gift_orders_hide_prices_and_print_the_message(self):
+        from costing.models import ShopSettings
+        from . import packing
+        rc = self.save(is_gift=True, gift_message="Happy birthday!")
+        sl = packing.build(rc, shop_name="x")
+        self.assertFalse(sl.show_prices)
+        self.assertIn(("Gift message", "Happy birthday!"), sl.notes)
+        ShopSettings.objects.update(slip_gift_prices=True)
+        self.assertTrue(packing.build(rc, shop_name="x").show_prices)
+
+    def test_pdf_is_4x6_and_long_orders_continue(self):
+        import io
+        from PIL import Image
+        from . import packing
+        sl = packing.build(self.save(), shop_name="3DMountables")
+        img = io.BytesIO()
+        Image.new("RGB", (400, 100), "black").save(img, "PNG")
+        img.seek(0)
+        logo = packing.logo_png(img)
+        one = packing.render([sl], logo)
+        self.assertTrue(one.startswith(b"%PDF"))
+        self.assertTrue(b"/MediaBox [0 0 288 432]" in one, "slip should be 4 x 6 in (288 x 432 pt)")
+        sl.items = sl.items * 12
+        sl.items[0] = packing.SlipItem("Emoji \U0001F381 and – dash ®", ["Personalization: Sam"], 1, D("5"), None)
+        pages = packing.render([sl, sl]).count(b"/Type /Page\n")
+        self.assertGreater(pages, 3, f"{pages} labels")
+        with self.assertRaises(packing.SlipError):
+            packing.render([])
+        with self.assertRaises(packing.SlipError):
+            packing.logo_png(io.BytesIO(b"not an image"))
+
+    def test_slip_pages_and_the_unshipped_batch(self):
+        rc = self.save()
+        r = self.client.get(reverse("packing_slip", args=[rc.pk]))
+        self.assertEqual((r.status_code, r["Content-Type"], r["Cache-Control"]), (200, "application/pdf", "no-store"))
+        self.assertEqual(self.client.get(reverse("packing_slips")).status_code, 302)      # shipped already
+        Receipt.objects.filter(pk=rc.pk).update(is_shipped=False)
+        r = self.client.get(reverse("packing_slips"))
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.content.startswith(b"%PDF"))
+        self.assertEqual(self.client.get(reverse("packing_slips") + f"?ids={rc.pk}").status_code, 200)
+        self.assertContains(self.client.get(reverse("orders") + "?period=all"), "1 order to ship")
+        Receipt.objects.filter(pk=rc.pk).update(status="Canceled")
+        self.assertEqual(self.client.get(reverse("packing_slips")).status_code, 302)
+
+    def test_settings_page_saves_slip_fields_and_logo(self):
+        import io
+        from PIL import Image
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from costing.models import ShopSettings
+        buf = io.BytesIO()
+        Image.new("RGBA", (300, 80), (0, 0, 0, 255)).save(buf, "PNG")
+        form = {f: str(getattr(ShopSettings.load(), f)) for f in
+                ["transaction_pct", "processing_pct", "processing_fixed", "listing_fee", "offsite_ads_pct",
+                 "offsite_ads_cap", "share_save_pct", "sales_tax_pct"]}
+        form.update(slip_from="Shop\n1 Road", slip_coupon_title="15% OFF", slip_coupon_text="Code COMEBACK",
+                    slip_photos="on", slip_logo=SimpleUploadedFile("logo.png", buf.getvalue(), "image/png"))
+        r = self.client.post(reverse("settings"), form)
+        self.assertEqual(r.status_code, 302, r.context and r.context["form"].errors)
+        s = ShopSettings.load()
+        self.assertEqual((s.slip_from, s.slip_coupon_title, s.slip_photos, s.slip_gift_prices),
+                         ("Shop\n1 Road", "15% OFF", True, False))
+        self.assertTrue(s.slip_logo)
+        self.assertContains(self.client.get(reverse("settings")), "data:image/png;base64,")
+
+
 class LoopTests(TempData):
     def test_tick_runs_requested_sync_and_nightly_export(self):
         connected(sync_requested=True)

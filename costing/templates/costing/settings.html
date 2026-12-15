@@ -3,7 +3,7 @@
 {% block content %}
 <h1>Settings</h1>
 <p class="lede">The sale % and the Offsite Ads / Share &amp; Save switches are in the bar at the top of every page.</p>
-<form method="post">
+<form method="post" enctype="multipart/form-data">
   {% csrf_token %}
   <section class="panel">
     <h2>Etsy fees</h2>
@@ -20,6 +20,23 @@
     <div class="stack two-col">
       {% for f in form.optional_fields %}
       <div>{{ f.label_tag }}{{ f }}{% if f.help_text %}<div class="helptext">{{ f.help_text }}</div>{% endif %}{{ f.errors }}</div>
+      {% endfor %}
+    </div>
+  </section>
+  <section class="panel" id="packing-slips">
+    <h2>Packing slips</h2>
+    <p class="help">4 × 6 in labels for a label printer: every field on Etsy's packing slip, from the order Etsy sent.
+      Print one from an order's page, or every unshipped order from the Orders page.</p>
+    <div class="stack two-col">
+      <div>
+        <label for="slip_logo">Logo</label>
+        {% if slip_logo %}<img class="slip-logo" src="data:image/png;base64,{{ slip_logo }}" alt="Current packing-slip logo">
+          <label class="toggle"><input type="checkbox" name="slip_logo_remove" value="1"> Remove it</label>{% endif %}
+        <input type="file" id="slip_logo" name="slip_logo" accept="image/png,image/jpeg">
+        <div class="helptext">Black on white prints best on a thermal printer. Without one, the shop name is printed.</div>
+      </div>
+      {% for f in form.slip_fields %}
+      <div>{% if f.field.widget.input_type == "checkbox" %}<label class="toggle">{{ f }} {{ f.label }}</label>{% else %}{{ f.label_tag }}{{ f }}{% endif %}{% if f.help_text %}<div class="helptext">{{ f.help_text }}</div>{% endif %}{{ f.errors }}</div>
       {% endfor %}
     </div>
   </section>

@@ -48,6 +48,21 @@ class ShopSettings(models.Model):
                                         verbose_name="Printer average watts", help_text="Optional.")
     labour_rate = money_field(null=True, blank=True, verbose_name="Labour $ per hour", help_text="Optional.")
 
+    # Packing slips (4x6 labels)
+    slip_from = models.TextField(blank=True, verbose_name="Return address",
+                                 help_text="Printed under From. One line per line, like Etsy's slip.")
+    slip_logo = models.TextField(blank=True, editable=False,
+                                 help_text="The slip's logo: a PNG, stored as base64 (set on the Settings page).")
+    slip_coupon_title = models.CharField(max_length=40, blank=True, verbose_name="Coupon headline",
+                                         help_text="e.g. 15% OFF. Leave blank for no coupon box.")
+    slip_coupon_text = models.CharField(max_length=200, blank=True, verbose_name="Coupon text",
+                                        help_text="e.g. Enter this coupon code at checkout: COMEBACK")
+    slip_footer = models.TextField(blank=True, verbose_name="Footer note",
+                                   help_text="Optional: a thank-you, a review request, your care instructions.")
+    slip_photos = models.BooleanField(default=True, verbose_name="Item photos on slips")
+    slip_gift_prices = models.BooleanField(default=False, verbose_name="Show prices on gift orders",
+                                           help_text="Etsy hides them when the buyer marks the order as a gift.")
+
     @classmethod
     def load(cls) -> "ShopSettings":
         obj, _ = cls.objects.get_or_create(pk=1)

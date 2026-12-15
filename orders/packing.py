@@ -1,0 +1,464 @@
+"""Packing slips as 4 × 6 in PDFs for a label printer.
+
+Every field on Etsy's own packing slip comes from the order Etsy sent (kept whole in Receipt.raw):
+ship-to address, scheduled ship date, order number and date, buyer, payment and shipping method,
+each item with its options, quantity and price, and the totals down to the order total. Notes
+from the buyer, gift messages and the seller's note print when there are any. The shop adds its
+return address, logo, coupon and footer under Settings → Packing slips.
+
+Gift orders hide prices, as Etsy does (Settings can show them). A long order runs onto more labels;
+each order starts on a new label, so one PDF can hold every unshipped order.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import logging
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from datetime import timezone as dt_timezone
+from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
+
+from django.utils import timezone
+from fpdf import FPDF
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+from costing import photos
+from costing.models import ShopSettings
+
+from .models import EtsyConnection, Listing, Receipt
+from .sync import money as etsy_money
+
+ASSETS = Path(__file__).parent / "assets"
+FONT = ASSETS / "NotoSans-Regular.ttf"
+FONT_BOLD = ASSETS / "NotoSans-Bold.ttf"
+W, H = 288.0, 432.0                 # 4 × 6 in, in points
+M = 13.0                            # margin
+ZERO = Decimal("0")
+logging.getLogger("fontTools").setLevel(logging.WARNING)      # its font subsetting is chatty at INFO
+OFF_ETSY = {"check": "Check", "mo": "Money order", "bt": "Bank transfer", "other": "Other"}
+
+
+class SlipError(ValueError):
+    pass
+
+
+@dataclass
+class SlipItem:
+    title: str
+    options: list[str]
+    quantity: int
+    price: Decimal | None
+    listing_id: int | None
+    image: bytes | None = None
+
+
+@dataclass
+class Slip:
+    receipt_id: int
+    shop_name: str
+    shop_url: str
+    ship_to: list[str]
+    ship_by: date | None
+    from_lines: list[str]
+    order_date: date
+    buyer: list[str]
+    payment: str
+    shipping_method: str
+    items: list[SlipItem]
+    totals: list[tuple[str, Decimal, bool]]       # (label, amount, bold)
+    show_prices: bool
+    notes: list[tuple[str, str]] = field(default_factory=list)
+    is_gift: bool = False
+    coupon_title: str = ""
+    coupon_text: str = ""
+    footer: str = ""
+
+    @property
+    def count(self) -> int:
+        return sum(i.quantity for i in self.items)
+
+
+# ---------------------------------------------------------------- data
+def local_date(ts) -> date | None:
+    if not ts:
+        return None
+    if isinstance(ts, (int, float, str)):
+        ts = datetime.fromtimestamp(int(ts), tz=dt_timezone.utc)
+    return timezone.localtime(ts).date()
+
+
+def address_lines(raw: dict, fallback_name: str = "") -> list[str]:
+    """The ship-to address the way Etsy prints it: its formatted_address when it sent one."""
+    formatted = (raw.get("formatted_address") or "").strip()
+    if formatted:
+        return [ln.strip() for ln in formatted.splitlines() if ln.strip()]
+    city_line = ", ".join(x for x in (raw.get("city"), raw.get("state")) if x)
+    if raw.get("zip"):
+        city_line = f"{city_line} {raw['zip']}".strip()
+    lines = [raw.get("name") or fallback_name, raw.get("first_line"), raw.get("second_line"), city_line,
+             raw.get("country_iso")]
+    return [str(x).strip() for x in lines if x and str(x).strip()]
+
+
+def shipping_methods(transactions: list[dict]) -> str:
+    seen = []
+    for t in transactions:
+        name = (t.get("shipping_upgrade") or t.get("shipping_method") or "").strip()
+        if name and name not in seen:
+            seen.append(name)
+    return ", ".join(seen)
+
+
+def payment_text(raw: dict, paid: bool) -> str:
+    method = (raw.get("payment_method") or "").strip().lower()
+    if method in OFF_ETSY:
+        return f"{OFF_ETSY[method]}{'' if paid else ' (not paid yet)'}"
+    return "Paid via Etsy Payments" if paid else "Not paid yet"
+
+
+def totals(receipt: Receipt, items: list, raw: dict) -> list[tuple[str, Decimal, bool]]:
+    """Item total, discount, subtotal, gift wrap, tax, shipping (and its discount) and the order total."""
+    out = [("Item total", receipt.items_total if receipt.items_total is not None else
+            sum(((i.price or ZERO) * i.quantity for i in items), ZERO), False)]
+    if receipt.discount:
+        out.append(("Shop discount", -receipt.discount, False))
+    if receipt.subtotal is not None:
+        out.append(("Subtotal", receipt.subtotal, False))
+    if receipt.gift_wrap:
+        out.append(("Gift wrap", receipt.gift_wrap, False))
+    tax = (receipt.tax or ZERO) + (etsy_money(raw.get("total_vat_cost")) or ZERO)
+    out.append(("Tax", tax, False))
+    charged = receipt.shipping or ZERO
+    listed = sum((i.shipping_cost or ZERO for i in items), ZERO)
+    if listed > charged:                         # free or discounted shipping: show it as Etsy does
+        out += [("Shipping total", listed, False), ("Shipping discount", charged - listed, False)]
+    else:
+        out.append(("Shipping total", charged, False))
+    grand = receipt.grandtotal if receipt.grandtotal is not None else (
+        (receipt.subtotal or ZERO) + (receipt.gift_wrap or ZERO) + tax + charged)
+    out.append(("Order total", grand, True))
+    return out
+
+
+def thumbnail(url: str) -> bytes | None:
+    """A small greyscale JPEG of the listing photo (thermal printers print in black only)."""
+    try:
+        img = Image.open(photos.fetch(url))
+        img.load()
+    except (photos.PhotoError, UnidentifiedImageError, OSError):
+        return None
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "LA", "P"):
+        img = img.convert("RGBA")
+        flat = Image.new("RGBA", img.size, "white")
+        flat.alpha_composite(img)
+        img = flat
+    img = ImageOps.autocontrast(img.convert("L"), cutoff=1)
+    img.thumbnail((200, 200))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=85)
+    return out.getvalue()
+
+
+def build(receipt: Receipt, s: ShopSettings | None = None, shop_name: str = "", images: dict | None = None,
+          fetch_images: bool = True) -> Slip:
+    s = s or ShopSettings.load()
+    if not shop_name:
+        shop_name = EtsyConnection.load().shop_name or ""
+    raw = receipt.raw or {}
+    txs = raw.get("transactions") or []
+    rows = list(receipt.items.all())
+    images = {} if images is None else images
+    items = []
+    for it in rows:
+        options = [f"{v.get('formatted_name', '').strip()}: {v.get('formatted_value', '').strip()}"
+                   for v in it.variations or [] if (v.get("formatted_value") or "").strip()]
+        items.append(SlipItem(it.title, options, it.quantity, it.price, it.listing_id))
+    if s.slip_photos and fetch_images:
+        urls = dict(Listing.objects.filter(listing_id__in=[i.listing_id for i in items if i.listing_id])
+                    .values_list("listing_id", "thumb_url"))
+        for i in items:
+            url = urls.get(i.listing_id)
+            if url and url not in images:
+                images[url] = thumbnail(url)
+            i.image = images.get(url) if url else None
+    is_gift = bool(raw.get("is_gift"))
+    notes = []
+    for key, label in (("message_from_buyer", "Note from buyer"), ("gift_message", "Gift message"),
+                       ("message_from_seller", "Note from seller")):
+        text = (raw.get(key) or "").strip()
+        if text and (key != "gift_message" or is_gift):
+            notes.append((label, text))
+    buyer = [x for x in ((raw.get("buyer_email") or "").strip(),) if x]
+    ship_by = min((d for d in (local_date(t.get("expected_ship_date")) for t in txs) if d), default=None)
+    return Slip(
+        receipt_id=receipt.receipt_id, shop_name=shop_name,
+        shop_url=f"{shop_name.lower()}.etsy.com" if shop_name else "",
+        ship_to=address_lines(raw, receipt.buyer_name), ship_by=ship_by,
+        from_lines=[ln.strip() for ln in (s.slip_from or "").splitlines() if ln.strip()],
+        order_date=local_date(receipt.created), buyer=buyer, payment=payment_text(raw, receipt.is_paid),
+        shipping_method=shipping_methods(txs), items=items, totals=totals(receipt, rows, raw),
+        show_prices=not is_gift or s.slip_gift_prices, notes=notes, is_gift=is_gift,
+        coupon_title=s.slip_coupon_title.strip(), coupon_text=s.slip_coupon_text.strip(), footer=s.slip_footer.strip())
+
+
+def open_orders():
+    """Paid, not shipped, not canceled or refunded: what's waiting to be packed. Oldest first."""
+    qs = Receipt.objects.filter(is_paid=True, is_shipped=False).prefetch_related("items").order_by("created")
+    return [r for r in qs if not r.canceled and "refund" not in (r.status or "").lower()]
+
+
+# ---------------------------------------------------------------- logo
+def logo_png(upload) -> str:
+    """An uploaded logo -> greyscale PNG (on white, at most 1200 px wide), base64 for the settings row."""
+    try:
+        img = Image.open(upload)
+        img.load()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise SlipError("That file isn't an image this app can read. Use PNG or JPEG.")
+    img = ImageOps.exif_transpose(img).convert("RGBA")
+    flat = Image.new("RGBA", img.size, "white")
+    flat.alpha_composite(img)
+    img = flat.convert("L")
+    img.thumbnail((1200, 600))
+    out = io.BytesIO()
+    img.save(out, "PNG", optimize=True)
+    return base64.b64encode(out.getvalue()).decode()
+
+
+# ---------------------------------------------------------------- PDF
+@lru_cache(maxsize=1)
+def printable() -> frozenset:
+    from fontTools.ttLib import TTFont
+    return frozenset(TTFont(str(FONT)).getBestCmap())
+
+
+def clean(text) -> str:
+    """Drop characters the font can't draw (emoji and the like), so nothing prints as a box."""
+    ok = printable()
+    return "".join(ch for ch in str(text or "") if ord(ch) in ok or ch in "\n\t").strip()
+
+
+def amount(v: Decimal) -> str:
+    return f"−${abs(v):,.2f}" if v < 0 else f"${v:,.2f}"
+
+
+class SlipPDF(FPDF):
+    def __init__(self, logo: bytes | None):
+        super().__init__(unit="pt", format=(W, H))
+        self.set_margins(M, M, M)
+        self.set_auto_page_break(True, M)
+        self.add_font("Noto", "", str(FONT))
+        self.add_font("Noto", "B", str(FONT_BOLD))
+        self.set_draw_color(0)
+        self.set_text_color(0)
+        self.logo = io.BytesIO(logo) if logo else None
+        self.slip: Slip | None = None
+        self.first_page = 0
+        self.set_title("Packing slips")
+        self.set_creator("Order Analyzer")
+
+    # continuation labels carry the order number, so a loose second label is never a mystery
+    def header(self):
+        if self.slip and self.page > self.first_page:
+            self.set_font("Noto", "B", 7)
+            self.cell(0, 9, clean(f"{self.slip.shop_name}  ·  Order #{self.slip.receipt_id}  ·  continued "
+                                  f"({self.page - self.first_page + 1})"), new_x="LMARGIN", new_y="NEXT")
+            self.rule(0.6)
+            self.ln(3)
+
+    def rule(self, width=0.8):
+        self.set_line_width(width)
+        self.line(M, self.get_y(), W - M, self.get_y())
+
+    def label(self, text, x, w):
+        self.set_xy(x, self.get_y())
+        self.set_font("Noto", "B", 6.5)
+        self.cell(w, 8, clean(text), new_x="LEFT", new_y="NEXT")
+
+    def lines(self, x, w, lines, size=8, bold_first=False):
+        for n, ln in enumerate(lines):
+            self.set_x(x)
+            self.set_font("Noto", "B" if bold_first and n == 0 else "", size)
+            self.multi_cell(w, size + 2, clean(ln), align="L", new_x="LEFT", new_y="NEXT")
+
+    def column(self, x, w, blocks, y0):
+        """Stacked label + lines blocks in one column; returns the bottom y."""
+        self.set_y(y0)
+        for title, body, size, bold_first in blocks:
+            if not body:
+                continue
+            self.label(title, x, w)
+            self.lines(x, w, body, size, bold_first)
+            self.set_y(self.get_y() + 3)
+        return self.get_y()
+
+    def draw(self, slip: Slip):
+        self.slip = None
+        self.add_page()
+        self.first_page = self.page
+        self.slip = slip
+        inner = W - 2 * M
+
+        # shop: logo (or name) left, name and Etsy address right
+        top = self.get_y()
+        if self.logo:
+            self.logo.seek(0)
+            with Image.open(self.logo) as im:
+                aspect = im.width / im.height
+            logo_h = min(30.0, 160.0 / aspect)
+            logo_w = logo_h * aspect
+            self.logo.seek(0)
+            self.image(self.logo, x=M, y=top + (30 - logo_h) / 2, w=logo_w, h=logo_h)
+            self.set_xy(M + logo_w + 6, top + 4)
+            self.set_font("Noto", "B", 9)
+            self.cell(inner - logo_w - 6, 11, clean(slip.shop_name), align="R", new_x="LEFT", new_y="NEXT")
+            self.set_font("Noto", "", 7)
+            self.cell(inner - logo_w - 6, 9, clean(slip.shop_url), align="R")
+            self.set_y(top + 34)
+        else:
+            self.set_font("Noto", "B", 15)
+            self.cell(inner, 18, clean(slip.shop_name), new_x="LMARGIN", new_y="NEXT")
+            self.set_font("Noto", "", 7)
+            self.cell(inner, 9, clean(slip.shop_url), new_x="LMARGIN", new_y="NEXT")
+            self.set_y(self.get_y() + 2)
+        self.rule()
+        self.set_y(self.get_y() + 4)
+
+        # ship to | order details
+        left_w, gap = 148.0, 8.0
+        right_x, right_w = M + left_w + gap, inner - left_w - gap
+        y0 = self.get_y()
+        y_left = self.column(M, left_w, [("Ship to", slip.ship_to, 9, True),
+                                         ("Scheduled to ship by", [f"{slip.ship_by:%b %-d, %Y}"] if slip.ship_by else [], 8, True)], y0)
+        y_right = self.column(right_x, right_w, [
+            ("Order", [f"#{slip.receipt_id}"], 8.5, True),
+            ("Order date", [f"{slip.order_date:%b %-d, %Y}"], 8, False),
+            ("Shipping method", [slip.shipping_method] if slip.shipping_method else [], 8, False),
+        ], y0)
+        self.set_y(max(y_left, y_right))
+        self.rule(0.6)
+        self.set_y(self.get_y() + 3)
+
+        # from | buyer, payment
+        y0 = self.get_y()
+        y_left = self.column(M, left_w, [("From", slip.from_lines, 7, False)], y0)
+        y_right = self.column(right_x, right_w, [("Buyer", slip.buyer, 7, False),
+                                                 ("Payment method", [slip.payment], 7, False)], y0)
+        self.set_y(max(y_left, y_right))
+        self.rule(0.6)
+        self.set_y(self.get_y() + 4)
+
+        # items
+        self.set_font("Noto", "B", 8)
+        self.cell(inner, 10, f"{slip.count} item{'' if slip.count == 1 else 's'}", new_x="LMARGIN", new_y="NEXT")
+        self.set_y(self.get_y() + 2)
+        for item in slip.items:
+            self.item(item, slip.show_prices)
+
+        # totals
+        if slip.show_prices:
+            self.set_y(self.get_y() + 2)
+            for text, value, bold in slip.totals:
+                if self.will_page_break(10):
+                    self.add_page()
+                self.set_x(M)
+                self.set_font("Noto", "B" if bold else "", 8 if bold else 7.5)
+                self.cell(inner - 62, 10, text, align="R")
+                self.cell(62, 10, amount(value), align="R", new_x="LMARGIN", new_y="NEXT")
+        elif slip.is_gift:
+            self.set_font("Noto", "", 7)
+            self.cell(inner, 10, "Gift order: prices hidden", new_x="LMARGIN", new_y="NEXT")
+
+        # notes from the buyer, gift message, seller's note
+        for title, text in slip.notes:
+            self.set_y(self.get_y() + 5)
+            if self.will_page_break(30):
+                self.add_page()
+            y = self.get_y()
+            self.set_x(M + 5)
+            self.set_font("Noto", "B", 6.5)
+            self.cell(inner - 10, 9, clean(title), new_x="LEFT", new_y="NEXT")
+            self.set_font("Noto", "", 8)
+            self.multi_cell(inner - 10, 10, clean(text), align="L", new_x="LMARGIN", new_y="NEXT")
+            self.set_line_width(0.8)
+            self.rect(M, y - 2, inner, self.get_y() - y + 5)
+            self.set_y(self.get_y() + 3)
+
+        # coupon and footer
+        if slip.coupon_title or slip.coupon_text:
+            self.set_y(self.get_y() + 6)
+            if self.will_page_break(40):
+                self.add_page()
+            y = self.get_y()
+            box_w = 84.0 if slip.coupon_title else 0.0
+            if slip.coupon_title:
+                self.set_line_width(1)
+                with self.local_context():
+                    self.set_dash_pattern(dash=3, gap=2)
+                    self.rect(M, y, box_w, 30)
+                self.set_xy(M, y + 8)
+                self.set_font("Noto", "B", 11)
+                self.cell(box_w, 14, clean(slip.coupon_title), align="C")
+            self.set_xy(M + box_w + (8 if box_w else 0), y + 6)
+            self.set_font("Noto", "", 7.5)
+            self.multi_cell(inner - box_w - (8 if box_w else 0), 9.5, clean(slip.coupon_text), align="L",
+                            new_x="LMARGIN", new_y="NEXT")
+            self.set_y(max(self.get_y(), y + 32))
+        if slip.footer:
+            self.set_y(self.get_y() + 6)
+            self.set_font("Noto", "", 7)
+            self.multi_cell(inner, 9, clean(slip.footer), align="C", new_x="LMARGIN", new_y="NEXT")
+
+    def item(self, item: SlipItem, show_price: bool):
+        inner = W - 2 * M
+        img_w = 36.0 if item.image else 0.0
+        right_w = 56.0
+        text_x = M + (img_w + 6 if img_w else 0)
+        text_w = inner - (text_x - M) - right_w - 4
+        title = clean(item.title)
+        self.set_font("Noto", "B", 7.5)
+        title_h = len(self.multi_cell(text_w, 9.5, title, dry_run=True, output="LINES", align="L")) * 9.5
+        need = max(img_w, title_h + 9.5 * len(item.options)) + 8
+        if self.will_page_break(min(need, H - 4 * M)):
+            self.add_page()
+        y = self.get_y()
+        if item.image:
+            self.image(io.BytesIO(item.image), x=M, y=y, w=img_w, h=img_w, keep_aspect_ratio=True)
+        self.set_xy(text_x, y)
+        self.multi_cell(text_w, 9.5, title, new_x="LEFT", new_y="NEXT", align="L")
+        self.set_font("Noto", "", 7.5)
+        for opt in item.options:
+            self.set_x(text_x)
+            self.multi_cell(text_w, 9.5, clean(opt), align="L", new_x="LEFT", new_y="NEXT")
+        bottom = max(self.get_y(), y + img_w)
+        self.set_xy(W - M - right_w, y)
+        if show_price and item.price is not None:
+            self.set_font("Noto", "B", 8)
+            self.cell(right_w, 10, f"{item.quantity} × ${item.price:,.2f}", align="R")
+        else:
+            self.set_font("Noto", "B", 10)
+            self.cell(right_w, 12, f"Qty {item.quantity}", align="R")
+        self.set_y(bottom + 4)
+        self.rule(0.4)
+        self.set_y(self.get_y() + 4)
+
+
+def render(slips: list[Slip], logo_b64: str = "") -> bytes:
+    if not slips:
+        raise SlipError("No orders to print.")
+    logo = base64.b64decode(logo_b64) if logo_b64 else None
+    pdf = SlipPDF(logo)
+    for slip in slips:
+        pdf.draw(slip)
+    return bytes(pdf.output())
+
+
+def pdf_for(receipts, s: ShopSettings | None = None) -> bytes:
+    s = s or ShopSettings.load()
+    shop = EtsyConnection.load().shop_name or ""
+    images: dict = {}
+    return render([build(r, s, shop, images) for r in receipts], s.slip_logo)

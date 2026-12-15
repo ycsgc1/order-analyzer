@@ -54,15 +54,21 @@ class SettingsForm(forms.ModelForm):
     FEES = ["transaction_pct", "processing_pct", "processing_fixed", "listing_fee", "offsite_ads_pct",
             "offsite_ads_cap", "share_save_pct", "sales_tax_pct"]
     OPTIONAL = ["filament_waste_pct", "electricity_rate", "printer_watts", "labour_rate"]
+    SLIP = ["slip_from", "slip_coupon_title", "slip_coupon_text", "slip_footer", "slip_photos", "slip_gift_prices"]
 
     class Meta:
         model = ShopSettings
         fields = ["transaction_pct", "processing_pct", "processing_fixed", "listing_fee", "offsite_ads_pct",
                   "offsite_ads_cap", "share_save_pct", "sales_tax_pct",
-                  "filament_waste_pct", "electricity_rate", "printer_watts", "labour_rate"]
+                  "filament_waste_pct", "electricity_rate", "printer_watts", "labour_rate",
+                  "slip_from", "slip_coupon_title", "slip_coupon_text", "slip_footer", "slip_photos", "slip_gift_prices"]
+        widgets = {"slip_from": forms.Textarea(attrs={"rows": 5}), "slip_footer": forms.Textarea(attrs={"rows": 2})}
 
     def fee_fields(self):
         return [self[f] for f in self.FEES]
 
     def optional_fields(self):
         return [self[f] for f in self.OPTIONAL]
+
+    def slip_fields(self):
+        return [self[f] for f in self.SLIP]

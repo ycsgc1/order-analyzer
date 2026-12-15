@@ -573,15 +573,25 @@ def package_delete(request, pk):
 
 # ---------------------------------------------------------------- settings
 def settings_page(request):
+    from orders import packing                      # late import: orders depends on costing
     s = ShopSettings.load()
     form = SettingsForm(request.POST or None, instance=s)
     if request.method == "POST":
         if form.is_valid():
-            form.save()
+            s = form.save(commit=False)
+            if request.POST.get("slip_logo_remove"):
+                s.slip_logo = ""
+            elif request.FILES.get("slip_logo"):
+                try:
+                    s.slip_logo = packing.logo_png(request.FILES["slip_logo"])
+                except packing.SlipError as e:
+                    messages.error(request, str(e))
+                    return redirect("settings")
+            s.save()
             messages.success(request, "Settings saved.")
             return redirect("settings")
         messages.error(request, form_errors(form))
-    return render(request, "costing/settings.html", {"form": form})
+    return render(request, "costing/settings.html", {"form": form, "slip_logo": s.slip_logo})
 
 
 # ---------------------------------------------------------------- backup

@@ -22,7 +22,8 @@
     <button class="btn small">Show</button>
   </form>
 </div>
-<p class="range-label"><strong>{{ range_label }}</strong> · {{ totals.count }} order{{ totals.count|pluralize }}</p>
+<p class="range-label"><strong>{{ range_label }}</strong> · {{ totals.count }} order{{ totals.count|pluralize }}
+  {% if to_pack %} · <a class="btn small" href="{% url 'packing_slips' %}" target="_blank" rel="noopener">Packing slips: {{ to_pack }} order{{ to_pack|pluralize }} to ship (4×6 PDF)</a>{% endif %}</p>
 
 {% if not conn.connected %}
 <p class="msg warning">Not connected to Etsy yet, so no orders come in. <a href="{% url 'etsy' %}">Connect on the Etsy page</a>.</p>

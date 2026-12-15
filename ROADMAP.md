@@ -101,6 +101,19 @@
   the Etsy fee rates and the sale %; every change is logged with before/after. The app should work
   for any shop and its AI, so setup can be done end to end through the connector.
 
+- **v0.9.0 (2026-12-15), packing slips for a label printer:**
+  - a 4 × 6 in PDF with every field on Etsy's packing slip, built from the order Etsy sent: ship-to,
+    scheduled ship date, order number and date, buyer, payment and shipping method, items with their
+    options, quantity and price, the totals (free shipping shown as a shipping discount, like Etsy),
+    notes from the buyer, gift messages and the seller's note
+  - gift orders hide prices, as Etsy does; long orders continue onto more labels, each marked with
+    the order number; emoji and other characters the font lacks are dropped instead of printing boxes
+  - one order from its page, or every paid, unshipped order in one PDF from the Orders page
+  - Settings → Packing slips: logo (black on white prints best), return address, coupon box,
+    footer, item photos on/off, prices on gift orders
+  - connector: `packing_slip` (buyer details masked unless asked for), slip settings and logo in
+    `update_settings`; dates the connector reports are now the shop's local dates, not UTC
+
 ## Next
 
 - [ ] **Pricing preview.** For a target margin at the sale price (e.g. 25% off), the regular price
@@ -108,6 +121,8 @@
 
 - [ ] **Pirate Ship refreshes.** Re-import monthly; USPS adjustments show up as changed costs.
 - [ ] **Multi-item quotes.** A calculator for any mix of items in one order.
+- [ ] **Print straight to the label printer.** The Rollo is a network (IPP) printer; the app could send
+      slips to it with one click instead of opening a PDF.
 - [ ] **Monthly view page.** The data is in `monthly_summary` (v0.6.1); a page with a chart would help.
 - [ ] **Personalization.** Pin boards have a spot for it; Hex has the option but none sold yet.
       Decide how a personalized item is costed (owner, 2026-12-04: "a whole other can of worms").

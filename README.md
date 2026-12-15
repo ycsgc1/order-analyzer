@@ -16,12 +16,12 @@ sabelmore-core as a TrueNAS custom app at **https://orders.sabelmore.com**, behi
 
 | Page | What it's for |
 |---|---|
-| **Orders** | Every Etsy order with revenue, Etsy's fees, costs, profit and margin, filterable by month. Open one for the full breakdown and to link its items. |
+| **Orders** | Every Etsy order with revenue, Etsy's fees, costs, profit and margin, filterable by month. Open one for the full breakdown and to link its items. **Packing slips:** a 4 × 6 in PDF for a label printer, for one order (its page) or every paid order not yet shipped (the Orders page), with every field on Etsy's own slip. |
 | **Products** | One row per product (sizes inside, like Etsy) with its sales in any order window: orders, units, item sales, share, product profit, margin and pace (orders per 30 days on sale), sortable; plus price, unit cost and estimated margin. Open one for its sales by size, colour and month, its pace rank, and the cost breakdowns per size. |
 | **Supplies** | Things you buy. A purchase records quantity and the total paid including tax and shipping; the newest purchase sets the cost per unit. |
 | **Packaging** | The order kit (once per order) and packages: mailer or box, packing material, and a typical label cost. |
 | **Etsy** | Connect, sync, link listings to products, and check what Etsy's ledger sends. |
-| **Settings** | Etsy fee rates; optional filament waste, electricity and labour. Blank optional costs are left out. |
+| **Settings** | Etsy fee rates; optional filament waste, electricity and labour (blank ones are left out); the packing slip's logo, return address, coupon and footer. |
 | **Backup** | Export everything as one zip (JSON + CSVs + photos), or import one. |
 | **Claude** | Keys for the Claude connector, and a log of every change Claude made through it. |
 
@@ -85,7 +85,10 @@ Claude Code can read the app and make logged edits through an MCP connector at `
   (public https link or an uploaded file), and start a sync. `tools/mcp-call.py` calls the
   connector from a shell (handy right after an update, before Claude Code reloads its tools).
 - **Settings:** `update_settings` changes the optional cost rates (filament waste, electricity,
-  printer watts, labour) and, when the owner asks, the Etsy fee rates and the sale %.
+  printer watts, labour), the packing-slip settings (logo, return address, coupon, footer) and, when
+  the owner asks, the Etsy fee rates and the sale %.
+- **Packing slips:** `packing_slip` shows what an order's slip prints, with the buyer's details
+  masked unless asked for.
 - **Can't do:** delete anything or touch the Etsy connection. Photo links must be public https sites; private and home-network addresses are
   refused.
 - **Log:** every edit shows on the **Claude** page with its before and after values.
