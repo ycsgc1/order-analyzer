@@ -6,8 +6,10 @@ each item with its options, quantity and price, and the totals down to the order
 from the buyer, gift messages and the seller's note print when there are any. The shop adds its
 return address, logo, coupon and footer under Settings → Packing slips.
 
-Gift orders hide prices, as Etsy does (Settings can show them). A long order runs onto more labels;
-each order starts on a new label, so one PDF can hold every unshipped order.
+Gift orders hide prices, as Etsy does (Settings can show them). Each order starts on a new label,
+so one PDF can hold every unshipped order. Labels are 4 in wide and as long as their content,
+between Settings' shortest and longest slip (4 and 6 in by default); past the longest, an order
+continues on another label. The PDF is laid out twice: once to measure each label, then for real.
 """
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ ASSETS = Path(__file__).parent / "assets"
 FONT = ASSETS / "NotoSans-Regular.ttf"
 FONT_BOLD = ASSETS / "NotoSans-Bold.ttf"
 W, H = 288.0, 432.0                 # 4 × 6 in, in points
+INCH = 72.0
 M = 13.0                            # margin
 ZERO = Decimal("0")
 logging.getLogger("fontTools").setLevel(logging.WARNING)      # its font subsetting is chatty at INFO
@@ -210,7 +213,7 @@ def build(receipt: Receipt, s: ShopSettings | None = None, shop_name: str = "", 
 def open_orders():
     """Paid, not shipped, not canceled or refunded: what's waiting to be packed. Oldest first."""
     qs = Receipt.objects.filter(is_paid=True, is_shipped=False).prefetch_related("items").order_by("created")
-    return [r for r in qs if not r.canceled and "refund" not in (r.status or "").lower()]
+    return [r for r in qs if r.to_ship]
 
 
 # ---------------------------------------------------------------- logo
@@ -249,8 +252,16 @@ def amount(v: Decimal) -> str:
 
 
 class SlipPDF(FPDF):
-    def __init__(self, logo: bytes | None):
-        super().__init__(unit="pt", format=(W, H))
+    """While measuring (heights=None) every label is the longest length and `ends` collects how far
+    down each one is used. Drawn again with those heights, every break lands in the same place:
+    each check that fitted before still fits, and each that didn't still doesn't."""
+
+    def __init__(self, logo: bytes | None, longest: float = H, heights: list[float] | None = None):
+        self.heights = heights
+        self.h_longest = longest
+        self.ends: list[float] = []
+        self._low = 0.0
+        super().__init__(unit="pt", format=(W, longest))
         self.set_margins(M, M, M)
         self.set_auto_page_break(True, M)
         self.add_font("Noto", "", str(FONT))
@@ -262,6 +273,26 @@ class SlipPDF(FPDF):
         self.first_page = 0
         self.set_title("Packing slips")
         self.set_creator("Order Analyzer")
+
+    def will_page_break(self, height):
+        breaks = super().will_page_break(height)
+        if not breaks:
+            self._low = max(self._low, self.y + height)
+        return breaks
+
+    def add_page(self, *args, **kwargs):
+        if self.page:
+            self.ends.append(max(self._low, self.y))
+        self._low = 0.0
+        if self.heights is not None:
+            kwargs.pop("same", None)
+            n = len(self.ends)
+            kwargs["format"] = (W, self.heights[n] if n < len(self.heights) else self.h_longest)
+        super().add_page(*args, **kwargs)
+
+    def finish(self):
+        if self.page:
+            self.ends.append(max(self._low, self.y))
 
     # continuation labels carry the order number, so a loose second label is never a mystery
     def header(self):
@@ -450,13 +481,40 @@ class SlipPDF(FPDF):
         self.set_y(self.get_y() + 4)
 
 
-def render(slips: list[Slip], logo_b64: str = "") -> bytes:
+def lengths(shortest_in, longest_in) -> tuple[float, float]:
+    """Shortest and longest label in points: longest 3–12 in, shortest 2 in up to the longest."""
+    longest = min(max(float(longest_in or 6), 3.0), 12.0) * INCH
+    shortest = min(max(float(shortest_in or 0), 2.0) * INCH, longest)
+    return shortest, longest
+
+
+def draw_all(slips: list[Slip], logo: bytes | None, longest: float, heights: list[float] | None) -> SlipPDF:
+    pdf = SlipPDF(logo, longest, heights)
+    for slip in slips:
+        pdf.draw(slip)
+    pdf.finish()
+    return pdf
+
+
+def layout(slips: list[Slip], logo_b64: str = "", shortest_in=4, longest_in=6) -> tuple[SlipPDF, list[float]]:
+    """Draw the labels, each as long as its content (within the limits). Returns the PDF and the
+    label lengths in points. If the second pass ever broke differently from the measured one, the
+    labels fall back to the longest length rather than cutting anything off."""
     if not slips:
         raise SlipError("No orders to print.")
     logo = base64.b64decode(logo_b64) if logo_b64 else None
-    pdf = SlipPDF(logo)
-    for slip in slips:
-        pdf.draw(slip)
+    shortest, longest = lengths(shortest_in, longest_in)
+    probe = draw_all(slips, logo, longest, None)
+    heights = [min(longest, max(shortest, end + M + 1)) for end in probe.ends]
+    pdf = draw_all(slips, logo, longest, heights)
+    if pdf.pages_count != len(heights):
+        heights = [longest] * probe.pages_count
+        pdf = draw_all(slips, logo, longest, heights)
+    return pdf, heights
+
+
+def render(slips: list[Slip], logo_b64: str = "", shortest_in=4, longest_in=6) -> bytes:
+    pdf, _heights = layout(slips, logo_b64, shortest_in, longest_in)
     return bytes(pdf.output())
 
 
@@ -464,4 +522,4 @@ def pdf_for(receipts, s: ShopSettings | None = None) -> bytes:
     s = s or ShopSettings.load()
     shop = EtsyConnection.load().shop_name or ""
     images: dict = {}
-    return render([build(r, s, shop, images) for r in receipts], s.slip_logo)
+    return render([build(r, s, shop, images) for r in receipts], s.slip_logo, s.slip_min_inches, s.slip_max_inches)

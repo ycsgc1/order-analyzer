@@ -44,3 +44,31 @@ document.querySelectorAll("table.sortable").forEach((table) => {
     th.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); sort(); } });
   });
 });
+
+// Packing slips on the Orders page: tick orders, then print them as one PDF.
+(() => {
+  const button = document.querySelector("[data-slip-print]");
+  if (!button) return;
+  const boxes = () => Array.from(document.querySelectorAll('input[form="slips"][name="id"]'));
+  const all = document.querySelector("[data-check-all]");
+  const count = document.querySelector("[data-slip-count]");
+  const update = () => {
+    const n = boxes().filter((b) => b.checked).length;
+    count.textContent = n ? `${n} ticked order${n === 1 ? "" : "s"}` : "ticked orders";
+    button.disabled = n === 0;
+    if (all) all.checked = n > 0 && n === boxes().length;
+  };
+  document.addEventListener("change", (e) => {
+    if (e.target.matches('input[form="slips"][name="id"]')) update();
+  });
+  all?.addEventListener("change", () => { boxes().forEach((b) => { b.checked = all.checked; }); update(); });
+  document.querySelector("[data-select-unshipped]")?.addEventListener("click", () => {
+    boxes().forEach((b) => { b.checked = b.hasAttribute("data-unshipped"); });
+    update();
+  });
+  document.querySelector("[data-select-none]")?.addEventListener("click", () => {
+    boxes().forEach((b) => { b.checked = false; });
+    update();
+  });
+  update();
+})();

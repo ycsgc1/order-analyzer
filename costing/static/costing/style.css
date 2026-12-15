@@ -254,3 +254,8 @@ pre.copy { background: var(--surface); border: 1px solid var(--line); border-rad
 /* packing slips */
 .slip-logo { display: block; max-width: 240px; max-height: 70px; background: #fff; padding: 4px; border: 1px solid var(--line); border-radius: 6px; margin: .3rem 0; }
 .app-footer { text-align: center; color: var(--muted); font-size: .75rem; padding: 1.5rem 0 1rem; }
+.slip-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .5rem; margin: 0 0 .6rem; }
+.slip-bar-label { font-weight: 600; }
+.check-col { width: 1.6rem; text-align: center; }
+.badge.to-ship { background: var(--accent-soft); color: var(--accent); }
+.btn:disabled { opacity: .45; cursor: not-allowed; }

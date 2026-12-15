@@ -113,6 +113,11 @@ class Receipt(models.Model):
         return (self.status or "").strip().lower() in CANCELED
 
     @property
+    def to_ship(self) -> bool:
+        """Paid, not shipped, not canceled or refunded: waiting to be packed."""
+        return self.is_paid and not self.is_shipped and not self.canceled and "refund" not in (self.status or "").lower()
+
+    @property
     def etsy_url(self):
         return f"https://www.etsy.com/your/orders/sold?order_id={self.receipt_id}"
 

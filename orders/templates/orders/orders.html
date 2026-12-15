@@ -23,7 +23,7 @@
   </form>
 </div>
 <p class="range-label"><strong>{{ range_label }}</strong> · {{ totals.count }} order{{ totals.count|pluralize }}
-  {% if to_pack %} · <a class="btn small" href="{% url 'packing_slips' %}" target="_blank" rel="noopener">Packing slips: {{ to_pack }} order{{ to_pack|pluralize }} to ship (4×6 PDF)</a>{% endif %}</p>
+  {% if to_pack %} · {{ to_pack }} to ship{% endif %}</p>
 
 {% if not conn.connected %}
 <p class="msg warning">Not connected to Etsy yet, so no orders come in. <a href="{% url 'etsy' %}">Connect on the Etsy page</a>.</p>
@@ -44,10 +44,21 @@
   <div><span>Profit after those</span><strong class="{% if totals.after_overhead < 0 %}neg{% endif %}">{{ totals.after_overhead|money }}</strong></div>
 </div>
 
+<form id="slips" method="get" action="{% url 'packing_slips' %}" target="_blank"></form>
+<div class="slip-bar">
+  <span class="slip-bar-label">Packing slips:</span>
+  <button class="btn small primary" form="slips" data-slip-print>Print <span data-slip-count>ticked orders</span></button>
+  {% if to_pack %}<button type="button" class="btn small" data-select-unshipped>Tick the {{ to_pack }} to ship</button>
+  <a class="btn small" href="{% url 'packing_slips' %}" target="_blank" rel="noopener">All {{ to_pack }} to ship</a>{% endif %}
+  <button type="button" class="btn small" data-select-none>Clear</button>
+  <span class="muted">Tick orders below. Unshipped orders not in this window are still in "All to ship".</span>
+</div>
+
 <div class="table-wrap">
 <table class="data sortable">
   <thead>
     <tr>
+      <th class="check-col"><input type="checkbox" data-check-all aria-label="Tick every order shown"></th>
       <th data-sort="num">Date</th>
       <th data-sort="text">Buyer</th>
       <th data-sort="text">Items</th>
@@ -63,6 +74,7 @@
   <tbody>
   {% for r in results %}
     <tr class="{% if not r.counted %}uncounted{% endif %}">
+      <td class="check-col"><input type="checkbox" form="slips" name="id" value="{{ r.receipt.pk }}"{% if r.receipt.to_ship %} data-unshipped{% endif %} aria-label="Packing slip for order {{ r.receipt.pk }}"></td>
       <td data-v="{{ r.receipt.created|date:'U' }}"><a href="{% url 'order' r.receipt.pk %}">{{ r.receipt.created|date:"M j, Y" }}</a></td>
       <td data-v="{{ r.receipt.buyer_name }}">{{ r.receipt.buyer_name }}{% if r.receipt.state %} <span class="muted">{{ r.receipt.state }}</span>{% endif %}</td>
       <td data-v="{{ r.items|length }}">{% for ir in r.items %}<span class="item-line">{% listing_image ir.item.listing_id as etsy_img %}{% if etsy_img %}<img class="thumb tiny" src="{{ etsy_img }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="thumb tiny empty"></span>{% endif %}<span>{% if ir.item.quantity > 1 %}{{ ir.item.quantity }}× {% endif %}{% if ir.variant %}{{ ir.variant.product.name }}{% if ir.variant.name != "Standard" %} · {{ ir.variant.name }}{% endif %}{% else %}<span class="muted">{{ ir.item.title|truncatechars:40 }}</span>{% endif %}</span></span>{% endfor %}</td>
@@ -72,10 +84,10 @@
       <td class="n" data-v="{{ r.margin|sortkey }}">{{ r.margin|pct }}</td>
       <td class="n {% if r.shipping_net < 0 %}neg{% endif %}" data-v="{% if r.free_shipping %}{% else %}{{ r.shipping_net|sortkey }}{% endif %}">{% if r.free_shipping %}<span class="badge" title="The buyer paid no shipping: the label is counted in product profit">free shipping</span>{% if r.label_estimated %}<span title="Label cost is an estimate">*</span>{% endif %}{% else %}{{ r.shipping_net|money }}{% if r.label_estimated %}<span title="Label cost is an estimate: no actual label matched">*</span>{% endif %}{% endif %}</td>
       <td class="n" data-v="{{ r.profit|sortkey }}">{{ r.profit|money }}</td>
-      <td data-v="{{ r.flags|length }}">{% for f in r.flags %}<span class="badge warn">{{ f }}</span> {% empty %}<span class="ok">✓</span>{% endfor %}{% if r.receipt.status|lower == "fully refunded" %} <span class="badge">{{ r.receipt.status }}</span>{% endif %}</td>
+      <td data-v="{{ r.flags|length }}">{% for f in r.flags %}<span class="badge warn">{{ f }}</span> {% empty %}<span class="ok">✓</span>{% endfor %}{% if r.receipt.status|lower == "fully refunded" %} <span class="badge">{{ r.receipt.status }}</span>{% endif %}{% if r.receipt.to_ship %} <span class="badge to-ship">to ship</span>{% endif %}</td>
     </tr>
   {% empty %}
-    <tr><td colspan="10" class="empty-row">No orders yet.{% if conn.connected %} The sync pulls them every {{ conn.sync_every_minutes }} minutes.{% endif %}</td></tr>
+    <tr><td colspan="11" class="empty-row">No orders yet.{% if conn.connected %} The sync pulls them every {{ conn.sync_every_minutes }} minutes.{% endif %}</td></tr>
   {% endfor %}
   </tbody>
 </table>

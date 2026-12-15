@@ -121,6 +121,9 @@ class MCPTests(TestCase):
         self.assertEqual(data["ship_to"], ["Pat Buyer", "1 Main St"])
         buf = io.BytesIO()
         Image.new("L", (200, 50), 0).save(buf, "PNG")
+        data, err = self.call("update_settings", slip_min_inches=6, slip_max_inches="6")
+        self.assertFalse(err, data)
+        self.assertEqual(data["changed"], {"slip_min_inches": "6.00", "slip_max_inches": "6.00"})
         data, err = self.call("update_settings", slip_from="Shop\n1 Road", slip_photos=False,
                               slip_logo_base64=base64.b64encode(buf.getvalue()).decode())
         self.assertFalse(err, data)

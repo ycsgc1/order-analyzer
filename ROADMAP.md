@@ -120,6 +120,12 @@
   shipping as "Free": checked against three real Etsy slips, every field matches except the buyer's
   own name/username and the pre-discount shipping price, which Etsy's API doesn't send.
 
+- **v0.9.2 (2026-12-15), slips that fit; pick which to print:** each label is as long as its
+  content, between Settings' shortest and longest slip (4 and 6 in by default; set both to 6 for
+  fixed 4 × 6 labels), continuing on another label past the longest. The PDF is laid out twice, to
+  measure and then to draw, and falls back to full-length labels if the two ever differ. The Orders
+  page has a tick box per order, "Tick the N to ship", and a Print button for the ticked ones.
+
 ## Next
 
 - [ ] **Pricing preview.** For a target margin at the sale price (e.g. 25% off), the regular price

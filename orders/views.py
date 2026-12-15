@@ -108,9 +108,17 @@ def packing_slip(request, pk):
     return pdf_response(packing.pdf_for([receipt]), f"packing-slip-{pk}.pdf")
 
 
+MAX_SLIPS = 300
+
+
 def packing_slips(request):
-    """?ids=1,2,3 for those orders; otherwise every paid order not yet shipped, oldest first."""
-    ids = [int(x) for x in request.GET.get("ids", "").split(",") if x.strip().isdigit()]
+    """The ticked orders (?id=1&id=2, or ?ids=1,2), oldest first; with none given, every paid order
+    not yet shipped."""
+    raw = request.GET.getlist("id") + request.GET.get("ids", "").split(",")
+    ids = list(dict.fromkeys(int(x) for x in raw if x.strip().isdigit()))[:MAX_SLIPS]
+    if "id" in request.GET and not ids:
+        messages.info(request, "Tick the orders you want packing slips for.")
+        return redirect("orders")
     if ids:
         receipts = list(Receipt.objects.filter(pk__in=ids).prefetch_related("items").order_by("created"))
     else:

@@ -880,6 +880,27 @@ class PackingSlipTests(AnalysisTests):
         with self.assertRaises(packing.SlipError):
             packing.logo_png(io.BytesIO(b"not an image"))
 
+    def test_labels_fit_their_content_between_the_shortest_and_longest(self):
+        from . import packing
+        sl = packing.build(self.save(), shop_name="3DMountables")
+
+        def heights(*args):
+            pdf, hs = packing.layout(*args)
+            self.assertEqual(pdf.pages_count, len(hs))
+            self.assertEqual([p.dimensions()[1] for p in pdf.pages.values()], hs)   # each label is its height
+            return hs
+        short = heights([sl], "", 3, 6)
+        self.assertEqual(len(short), 1)
+        self.assertTrue(216 <= short[0] < 432, short)                  # cut to its content
+        self.assertEqual(heights([sl], "", 4, 6), [max(288.0, short[0])])
+        self.assertEqual(heights([sl], "", 6, 6), [432.0])             # fixed 4 x 6 labels
+        sl.items = sl.items * 14
+        long = heights([sl, sl], "", 3, 6)
+        self.assertGreater(len(long), 3)
+        self.assertTrue(all(216 <= h <= 432 for h in long), long)
+        self.assertEqual(packing.lengths(1, 99), (144.0, 864.0))         # 2 in shortest, 12 in longest
+        self.assertEqual(packing.lengths(8, 5), (360.0, 360.0))          # shortest never past longest
+
     def test_slip_pages_and_the_unshipped_batch(self):
         rc = self.save()
         r = self.client.get(reverse("packing_slip", args=[rc.pk]))
@@ -890,7 +911,11 @@ class PackingSlipTests(AnalysisTests):
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.content.startswith(b"%PDF"))
         self.assertEqual(self.client.get(reverse("packing_slips") + f"?ids={rc.pk}").status_code, 200)
-        self.assertContains(self.client.get(reverse("orders") + "?period=all"), "1 order to ship")
+        self.assertEqual(self.client.get(reverse("packing_slips") + f"?id={rc.pk}&id={rc.pk}").status_code, 200)
+        self.assertEqual(self.client.get(reverse("packing_slips") + "?id=").status_code, 302)   # nothing ticked
+        page = self.client.get(reverse("orders") + "?period=all")
+        self.assertContains(page, "1 to ship")
+        self.assertContains(page, f'name="id" value="{rc.pk}" data-unshipped')
         Receipt.objects.filter(pk=rc.pk).update(status="Canceled")
         self.assertEqual(self.client.get(reverse("packing_slips")).status_code, 302)
 
@@ -905,6 +930,7 @@ class PackingSlipTests(AnalysisTests):
                 ["transaction_pct", "processing_pct", "processing_fixed", "listing_fee", "offsite_ads_pct",
                  "offsite_ads_cap", "share_save_pct", "sales_tax_pct"]}
         form.update(slip_from="Shop\n1 Road", slip_coupon_title="15% OFF", slip_coupon_text="Code COMEBACK",
+                    slip_min_inches="4", slip_max_inches="6",
                     slip_photos="on", slip_logo=SimpleUploadedFile("logo.png", buf.getvalue(), "image/png"))
         r = self.client.post(reverse("settings"), form)
         self.assertEqual(r.status_code, 302, r.context and r.context["form"].errors)
