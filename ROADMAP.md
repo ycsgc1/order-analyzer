@@ -114,6 +114,12 @@
   - connector: `packing_slip` (buyer details masked unless asked for), slip settings and logo in
     `update_settings`; dates the connector reports are now the shop's local dates, not UTC
 
+- **v0.9.1 (2026-12-15), easier updates:** the TrueNAS YAML tracks `:latest` with
+  `pull_policy: always`, so updating is Stop → Start (TrueNAS's update badge can't be trusted for a
+  moving tag); the page footer and the connector show the running version. Packing slips print free
+  shipping as "Free": checked against three real Etsy slips, every field matches except the buyer's
+  own name/username and the pre-discount shipping price, which Etsy's API doesn't send.
+
 ## Next
 
 - [ ] **Pricing preview.** For a target margin at the sale price (e.g. 25% off), the regular price

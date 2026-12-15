@@ -4,11 +4,14 @@
 #
 # No secrets here: the Etsy keys are typed into the app's Etsy page and kept in /data.
 # Hardening matches the catalog apps: uid 568, no capabilities, read-only root filesystem.
-# The image tag is pinned. To update, change BOTH tags to the new release and Save: TrueNAS pulls
-# it and restarts. (Its "update available" check doesn't notice a new image behind the same tag.)
+# Both services track :latest (published only for tagged releases whose tests passed) and always
+# pull, so updating is: Apps → order-analyzer → Stop, then Start. The page footer shows the version
+# running. TrueNAS's "update available" badge doesn't reliably notice a new image behind a tag.
+# To pin (or roll back), replace :latest with a release tag such as :0.9.1 on BOTH services.
 services:
   web:
-    image: ghcr.io/ycsgc1/order-analyzer:0.9.0
+    image: ghcr.io/ycsgc1/order-analyzer:latest
+    pull_policy: always
     command: ["web"]
     user: "568:568"
     environment:
@@ -30,7 +33,8 @@ services:
     restart: unless-stopped
 
   sync:
-    image: ghcr.io/ycsgc1/order-analyzer:0.9.0
+    image: ghcr.io/ycsgc1/order-analyzer:latest
+    pull_policy: always
     command: ["sync"]
     user: "568:568"
     environment:

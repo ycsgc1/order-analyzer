@@ -52,6 +52,17 @@ class MCPTests(TestCase):
         return (json.loads(text) if not r["isError"] else text), r["isError"]
 
     # ------------------------------------------------------------ protocol and auth
+    def test_version_is_the_same_everywhere(self):
+        import re
+        from pathlib import Path
+        from orderanalyzer.version import VERSION
+        pyproject = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
+        self.assertEqual(re.search(r'^version = "([^"]+)"', pyproject, re.M).group(1), VERSION)
+        init = self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                       "clientInfo": {"name": "test", "version": "1"}}).json()["result"]
+        self.assertEqual(init["serverInfo"]["version"], VERSION)
+        self.assertContains(self.client.get(reverse("products")), f"Order Analyzer v{VERSION}")
+
     def test_needs_a_valid_key_and_never_asks_for_oauth(self):
         r = self.rpc("tools/list", key="oa_wrong")
         self.assertEqual(r.status_code, 401)

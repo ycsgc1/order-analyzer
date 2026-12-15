@@ -133,7 +133,9 @@ def totals(receipt: Receipt, items: list, raw: dict) -> list[tuple[str, Decimal,
     out.append(("Tax", tax, False))
     charged = receipt.shipping or ZERO
     listed = sum((i.shipping_cost or ZERO for i in items), ZERO)
-    if listed > charged:                         # free or discounted shipping: show it as Etsy does
+    # Etsy's own slip shows free shipping as its full price minus a shipping discount, but the API
+    # only sends what the buyer paid ($0), so a free order prints "Shipping total: Free".
+    if listed > charged:                         # discounted shipping with its price known
         out += [("Shipping total", listed, False), ("Shipping discount", charged - listed, False)]
     else:
         out.append(("Shipping total", charged, False))
@@ -368,7 +370,8 @@ class SlipPDF(FPDF):
                 self.set_x(M)
                 self.set_font("Noto", "B" if bold else "", 8 if bold else 7.5)
                 self.cell(inner - 62, 10, text, align="R")
-                self.cell(62, 10, amount(value), align="R", new_x="LMARGIN", new_y="NEXT")
+                shown = "Free" if text == "Shipping total" and not value else amount(value)
+                self.cell(62, 10, shown, align="R", new_x="LMARGIN", new_y="NEXT")
         elif slip.is_gift:
             self.set_font("Noto", "", 7)
             self.cell(inner, 10, "Gift order: prices hidden", new_x="LMARGIN", new_y="NEXT")

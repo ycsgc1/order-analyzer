@@ -89,16 +89,18 @@ Tokens refresh on their own. If the app sits unused for 90 days, click Connect a
 
 ## Updating
 
-1. Tag a release (`git tag -a v0.7.0 -m … && git push origin v0.7.0`). GitHub Actions tests it,
-   builds the image, starts it and checks it, and only then publishes `:0.7.0` (and `:latest`).
-2. In TrueNAS, open **order-analyzer → Edit**. In the YAML, change the image tag on **both**
-   services (`web` and `sync`) to the new version, then **Save**. TrueNAS pulls it and restarts.
-   Migrations run when the web container starts.
+1. Tag a release (`git tag -a v0.9.1 -m … && git push origin v0.9.1`). GitHub Actions tests it,
+   builds the image, starts it and checks it, and only then publishes `:0.9.1` and `:latest`.
+2. In TrueNAS, **Apps → order-analyzer → Stop**, then **Start**. Both services track `:latest`
+   with `pull_policy: always`, so starting pulls the newest release. Migrations run when the web
+   container starts. Check the version in the footer of any page (or the connector's server info).
 
-The tag is pinned on purpose. With `:latest`, TrueNAS keeps saying "Up to date" because it doesn't
-re-check a tag it already has.
+TrueNAS's "Update available" badge isn't reliable for an image behind the same tag (it can keep
+saying "Up to date"), so don't wait for it: Stop and Start. A NAS reboot also pulls the newest
+release. Until 0.9.1 the YAML pinned each version instead (`:0.9.0` and earlier).
 
 ## Rolling back
 
-Edit the app and set both image tags back to the previous version (e.g. `:0.3.0`), then Save. To undo data
+Edit the app and replace `:latest` on both services with the previous release tag (e.g. `:0.9.0`),
+then Save. Every release stays published under its own tag. Put `:latest` back once a fixed release is out. To undo data
 changes, use Backup → Import with a nightly or safety zip from `backups/`.

@@ -843,6 +843,11 @@ class PackingSlipTests(AnalysisTests):
         totals = {t: v for t, v, _ in packing.build(rc, shop_name="x").totals}
         self.assertEqual((totals["Shipping total"], totals["Shipping discount"], totals["Order total"]),
                          (D("8.47"), D("-8.47"), D("13.00")))
+        # what Etsy's API actually sends for a free-shipping order: $0 everywhere
+        rc = self.save(total_shipping_cost=m(0), grandtotal=m(1300))
+        totals = {t: v for t, v, _ in packing.build(rc, shop_name="x").totals}
+        self.assertEqual(totals["Shipping total"], D("0.00"))
+        self.assertNotIn("Shipping discount", totals)
 
     def test_gift_orders_hide_prices_and_print_the_message(self):
         from costing.models import ShopSettings

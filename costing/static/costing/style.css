@@ -253,3 +253,4 @@ pre.copy { background: var(--surface); border: 1px solid var(--line); border-rad
 
 /* packing slips */
 .slip-logo { display: block; max-width: 240px; max-height: 70px; background: #fff; padding: 4px; border: 1px solid var(--line); border-radius: 6px; margin: .3rem 0; }
+.app-footer { text-align: center; color: var(--muted); font-size: .75rem; padding: 1.5rem 0 1rem; }
