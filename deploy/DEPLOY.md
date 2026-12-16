@@ -89,15 +89,18 @@ Tokens refresh on their own. If the app sits unused for 90 days, click Connect a
 
 ## Updating
 
-1. Tag a release (`git tag -a v0.9.1 -m … && git push origin v0.9.1`). GitHub Actions tests it,
-   builds the image, starts it and checks it, and only then publishes `:0.9.1` and `:latest`.
-2. In TrueNAS, **Apps → order-analyzer → Stop**, then **Start**. Both services track `:latest`
-   with `pull_policy: always`, so starting pulls the newest release. Migrations run when the web
-   container starts. Check the version in the footer of any page (or the connector's server info).
+1. Tag a release (`git tag -a v0.9.3 -m … && git push origin v0.9.3`). GitHub Actions tests it,
+   builds the image, starts it and checks it, and only then publishes `:0.9.3` and `:latest`.
+2. Redeploy the app so it pulls `:latest` and recreates both containers. Either:
+   - **TrueNAS → System → Shell:** `midclt call -job app.redeploy order-analyzer`, or
+   - **Apps → Configuration → Manage Container Images → Pull Image** (`ghcr.io/ycsgc1/order-analyzer`,
+     tag `latest`), then **Apps → order-analyzer → Edit → Save**.
+   Migrations run when the web container starts. The footer of every page shows the version.
 
-TrueNAS's "Update available" badge isn't reliable for an image behind the same tag (it can keep
-saying "Up to date"), so don't wait for it: Stop and Start. A NAS reboot also pulls the newest
-release. Until 0.9.1 the YAML pinned each version instead (`:0.9.0` and earlier).
+**Stop → Start does not update** (checked 2026-12-16): it restarts the existing containers on the
+image they were made from. TrueNAS's "Update available" badge isn't reliable for a moving tag either.
+Until 0.9.1 the YAML pinned each version instead (`:0.9.0` and earlier); pinning still works: change
+both tags to the new release and Save.
 
 ## Rolling back
 

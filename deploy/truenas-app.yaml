@@ -5,9 +5,11 @@
 # No secrets here: the Etsy keys are typed into the app's Etsy page and kept in /data.
 # Hardening matches the catalog apps: uid 568, no capabilities, read-only root filesystem.
 # Both services track :latest (published only for tagged releases whose tests passed) and always
-# pull, so updating is: Apps → order-analyzer → Stop, then Start. The page footer shows the version
-# running. TrueNAS's "update available" badge doesn't reliably notice a new image behind a tag.
-# To pin (or roll back), replace :latest with a release tag such as :0.9.1 on BOTH services.
+# pull. Stop/Start does NOT update: it restarts the containers it already has. To update, redeploy:
+#   TrueNAS → System → Shell:  midclt call -job app.redeploy order-analyzer
+# (or Apps → Configuration → Manage Container Images → Pull Image, then Edit → Save on this app).
+# The page footer shows the version running. To pin or roll back, replace :latest with a release tag
+# such as :0.9.2 on BOTH services and Save.
 services:
   web:
     image: ghcr.io/ycsgc1/order-analyzer:latest
