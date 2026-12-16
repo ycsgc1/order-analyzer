@@ -899,6 +899,22 @@ class PackingSlipTests(AnalysisTests):
         self.assertGreater(len(long), 3)
         self.assertTrue(all(216 <= h <= 432 for h in long), long)
         self.assertEqual(packing.lengths(1, 99), (144.0, 864.0))         # 2 in shortest, 12 in longest
+
+    def test_short_slips_grow_to_fill_a_fixed_label(self):
+        from . import packing
+        sl = packing.build(self.save(), shop_name="3DMountables")
+        pdf, hs = packing.layout([sl], "", 6, 6)
+        self.assertEqual((pdf.pages_count, hs), (1, [432.0]))
+        self.assertGreater(sl.scale, 1.05)                               # drawn bigger, still one label
+        self.assertLessEqual(sl.scale, packing.MAX_SCALE)
+        self.assertLessEqual(pdf.ends[0] + packing.M, 432.0)
+        big = packing.build(self.save(), shop_name="3DMountables")
+        big.items = big.items * 10
+        pdf, hs = packing.layout([big, sl], "", 6, 6)
+        self.assertEqual(big.scale, 1.0)                                 # too long to grow: normal size, more labels
+        self.assertGreater(pdf.pages_count, 2)
+        self.assertEqual(set(hs), {432.0})
+        self.assertEqual([p.dimensions() for p in pdf.pages.values()], [(288.0, 432.0)] * pdf.pages_count)
         self.assertEqual(packing.lengths(8, 5), (360.0, 360.0))          # shortest never past longest
 
     def test_slip_pages_and_the_unshipped_batch(self):

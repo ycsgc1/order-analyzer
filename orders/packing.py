@@ -38,7 +38,9 @@ FONT = ASSETS / "NotoSans-Regular.ttf"
 FONT_BOLD = ASSETS / "NotoSans-Bold.ttf"
 W, H = 288.0, 432.0                 # 4 × 6 in, in points
 INCH = 72.0
-M = 13.0                            # margin
+M = 13.0                            # top and bottom margin
+MX = 16.0                           # side margins: label printers can't print right to the edge
+MAX_SCALE = 1.5                     # how much bigger a short slip may be drawn to fill its label
 ZERO = Decimal("0")
 logging.getLogger("fontTools").setLevel(logging.WARNING)      # its font subsetting is chatty at INFO
 OFF_ETSY = {"check": "Check", "mo": "Money order", "bt": "Bank transfer", "other": "Other"}
@@ -78,6 +80,7 @@ class Slip:
     coupon_title: str = ""
     coupon_text: str = ""
     footer: str = ""
+    scale: float = 1.0                       # set by layout(): >1 makes a short slip fill its label
 
     @property
     def count(self) -> int:
@@ -254,25 +257,40 @@ def amount(v: Decimal) -> str:
 class SlipPDF(FPDF):
     """While measuring (heights=None) every label is the longest length and `ends` collects how far
     down each one is used. Drawn again with those heights, every break lands in the same place:
-    each check that fitted before still fits, and each that didn't still doesn't."""
+    each check that fitted before still fits, and each that didn't still doesn't.
+
+    Every size is multiplied by `scale` (the slip's; not fpdf's own `k`, its unit factor): short orders are drawn bigger so they fill
+    the label instead of leaving it half empty."""
 
     def __init__(self, logo: bytes | None, longest: float = H, heights: list[float] | None = None):
         self.heights = heights
         self.h_longest = longest
         self.ends: list[float] = []
         self._low = 0.0
+        self.scale = 1.0
         super().__init__(unit="pt", format=(W, longest))
-        self.set_margins(M, M, M)
+        self.set_margins(MX, M, MX)
         self.set_auto_page_break(True, M)
         self.add_font("Noto", "", str(FONT))
         self.add_font("Noto", "B", str(FONT_BOLD))
         self.set_draw_color(0)
         self.set_text_color(0)
         self.logo = io.BytesIO(logo) if logo else None
+        self.logo_aspect = 0.0
+        if self.logo:
+            with Image.open(self.logo) as im:
+                self.logo_aspect = im.width / im.height
         self.slip: Slip | None = None
         self.first_page = 0
         self.set_title("Packing slips")
         self.set_creator("Order Analyzer")
+
+    def z(self, v: float) -> float:
+        """A size at this slip's scale."""
+        return v * self.scale
+
+    def font(self, style: str, size: float):
+        self.set_font("Noto", style, size * self.scale)
 
     def will_page_break(self, height):
         breaks = super().will_page_break(height)
@@ -297,26 +315,26 @@ class SlipPDF(FPDF):
     # continuation labels carry the order number, so a loose second label is never a mystery
     def header(self):
         if self.slip and self.page > self.first_page:
-            self.set_font("Noto", "B", 7)
-            self.cell(0, 9, clean(f"{self.slip.shop_name}  ·  Order #{self.slip.receipt_id}  ·  continued "
-                                  f"({self.page - self.first_page + 1})"), new_x="LMARGIN", new_y="NEXT")
+            self.font("B", 7)
+            self.cell(0, self.z(9), clean(f"{self.slip.shop_name}  ·  Order #{self.slip.receipt_id}  ·  continued "
+                                          f"({self.page - self.first_page + 1})"), new_x="LMARGIN", new_y="NEXT")
             self.rule(0.6)
-            self.ln(3)
+            self.ln(self.z(3))
 
     def rule(self, width=0.8):
         self.set_line_width(width)
-        self.line(M, self.get_y(), W - M, self.get_y())
+        self.line(MX, self.get_y(), W - MX, self.get_y())
 
     def label(self, text, x, w):
         self.set_xy(x, self.get_y())
-        self.set_font("Noto", "B", 6.5)
-        self.cell(w, 8, clean(text), new_x="LEFT", new_y="NEXT")
+        self.font("B", 6.5)
+        self.cell(w, self.z(8), clean(text), new_x="LEFT", new_y="NEXT")
 
     def lines(self, x, w, lines, size=8, bold_first=False):
         for n, ln in enumerate(lines):
             self.set_x(x)
-            self.set_font("Noto", "B" if bold_first and n == 0 else "", size)
-            self.multi_cell(w, size + 2, clean(ln), align="L", new_x="LEFT", new_y="NEXT")
+            self.font("B" if bold_first and n == 0 else "", size)
+            self.multi_cell(w, self.z(size + 2), clean(ln), align="L", new_x="LEFT", new_y="NEXT")
 
     def column(self, x, w, blocks, y0):
         """Stacked label + lines blocks in one column; returns the bottom y."""
@@ -326,47 +344,45 @@ class SlipPDF(FPDF):
                 continue
             self.label(title, x, w)
             self.lines(x, w, body, size, bold_first)
-            self.set_y(self.get_y() + 3)
+            self.set_y(self.get_y() + self.z(3))
         return self.get_y()
 
     def draw(self, slip: Slip):
         self.slip = None
+        self.scale = slip.scale
         self.add_page()
         self.first_page = self.page
         self.slip = slip
-        inner = W - 2 * M
+        z = self.z
+        inner = W - 2 * MX
 
-        # shop: logo (or name) left, name and Etsy address right
+        # shop: the logo centred across the top with the shop's name and Etsy address under it
+        # (or the name in large type when there's no logo)
         top = self.get_y()
         if self.logo:
+            logo_w = min(inner * 0.82, z(44) * self.logo_aspect)
+            logo_h = logo_w / self.logo_aspect
             self.logo.seek(0)
-            with Image.open(self.logo) as im:
-                aspect = im.width / im.height
-            logo_h = min(30.0, 160.0 / aspect)
-            logo_w = logo_h * aspect
-            self.logo.seek(0)
-            self.image(self.logo, x=M, y=top + (30 - logo_h) / 2, w=logo_w, h=logo_h)
-            self.set_xy(M + logo_w + 6, top + 4)
-            self.set_font("Noto", "B", 9)
-            self.cell(inner - logo_w - 6, 11, clean(slip.shop_name), align="R", new_x="LEFT", new_y="NEXT")
-            self.set_font("Noto", "", 7)
-            self.cell(inner - logo_w - 6, 9, clean(slip.shop_url), align="R")
-            self.set_y(top + 34)
+            self.image(self.logo, x=(W - logo_w) / 2, y=top, w=logo_w, h=logo_h)
+            self.set_y(top + logo_h + z(3))
+            self.font("", 7)
+            self.cell(inner, z(9), clean(f"{slip.shop_name}  ·  {slip.shop_url}" if slip.shop_url else slip.shop_name),
+                      align="C", new_x="LMARGIN", new_y="NEXT")
         else:
-            self.set_font("Noto", "B", 15)
-            self.cell(inner, 18, clean(slip.shop_name), new_x="LMARGIN", new_y="NEXT")
-            self.set_font("Noto", "", 7)
-            self.cell(inner, 9, clean(slip.shop_url), new_x="LMARGIN", new_y="NEXT")
-            self.set_y(self.get_y() + 2)
+            self.font("B", 15)
+            self.cell(inner, z(18), clean(slip.shop_name), new_x="LMARGIN", new_y="NEXT")
+            self.font("", 7)
+            self.cell(inner, z(9), clean(slip.shop_url), new_x="LMARGIN", new_y="NEXT")
+        self.set_y(self.get_y() + z(3))
         self.rule()
-        self.set_y(self.get_y() + 4)
+        self.set_y(self.get_y() + z(4))
 
         # ship to | order details
-        left_w, gap = 148.0, 8.0
-        right_x, right_w = M + left_w + gap, inner - left_w - gap
+        left_w, gap = 142.0, 8.0
+        right_x, right_w = MX + left_w + gap, inner - left_w - gap
         y0 = self.get_y()
-        y_left = self.column(M, left_w, [("Ship to", slip.ship_to, 9, True),
-                                         ("Scheduled to ship by", [f"{slip.ship_by:%b %-d, %Y}"] if slip.ship_by else [], 8, True)], y0)
+        y_left = self.column(MX, left_w, [("Ship to", slip.ship_to, 9, True),
+                                          ("Scheduled to ship by", [f"{slip.ship_by:%b %-d, %Y}"] if slip.ship_by else [], 8, True)], y0)
         y_right = self.column(right_x, right_w, [
             ("Order", [f"#{slip.receipt_id}"], 8.5, True),
             ("Order date", [f"{slip.order_date:%b %-d, %Y}"], 8, False),
@@ -374,111 +390,112 @@ class SlipPDF(FPDF):
         ], y0)
         self.set_y(max(y_left, y_right))
         self.rule(0.6)
-        self.set_y(self.get_y() + 3)
+        self.set_y(self.get_y() + z(3))
 
         # from | buyer, payment
         y0 = self.get_y()
-        y_left = self.column(M, left_w, [("From", slip.from_lines, 7, False)], y0)
+        y_left = self.column(MX, left_w, [("From", slip.from_lines, 7, False)], y0)
         y_right = self.column(right_x, right_w, [("Buyer", slip.buyer, 7, False),
                                                  ("Payment method", [slip.payment], 7, False)], y0)
         self.set_y(max(y_left, y_right))
         self.rule(0.6)
-        self.set_y(self.get_y() + 4)
+        self.set_y(self.get_y() + z(4))
 
         # items
-        self.set_font("Noto", "B", 8)
-        self.cell(inner, 10, f"{slip.count} item{'' if slip.count == 1 else 's'}", new_x="LMARGIN", new_y="NEXT")
-        self.set_y(self.get_y() + 2)
+        self.font("B", 8)
+        self.cell(inner, z(10), f"{slip.count} item{'' if slip.count == 1 else 's'}", new_x="LMARGIN", new_y="NEXT")
+        self.set_y(self.get_y() + z(2))
         for item in slip.items:
             self.item(item, slip.show_prices)
 
         # totals
         if slip.show_prices:
-            self.set_y(self.get_y() + 2)
+            self.set_y(self.get_y() + z(2))
             for text, value, bold in slip.totals:
-                if self.will_page_break(10):
+                if self.will_page_break(z(10)):
                     self.add_page()
-                self.set_x(M)
-                self.set_font("Noto", "B" if bold else "", 8 if bold else 7.5)
-                self.cell(inner - 62, 10, text, align="R")
+                self.set_x(MX)
+                self.font("B" if bold else "", 8 if bold else 7.5)
+                self.cell(inner - z(62), z(10), text, align="R")
                 shown = "Free" if text == "Shipping total" and not value else amount(value)
-                self.cell(62, 10, shown, align="R", new_x="LMARGIN", new_y="NEXT")
+                self.cell(z(62), z(10), shown, align="R", new_x="LMARGIN", new_y="NEXT")
         elif slip.is_gift:
-            self.set_font("Noto", "", 7)
-            self.cell(inner, 10, "Gift order: prices hidden", new_x="LMARGIN", new_y="NEXT")
+            self.font("", 7)
+            self.cell(inner, z(10), "Gift order: prices hidden", new_x="LMARGIN", new_y="NEXT")
 
         # notes from the buyer, gift message, seller's note
         for title, text in slip.notes:
-            self.set_y(self.get_y() + 5)
-            if self.will_page_break(30):
+            self.set_y(self.get_y() + z(5))
+            if self.will_page_break(z(30)):
                 self.add_page()
             y = self.get_y()
-            self.set_x(M + 5)
-            self.set_font("Noto", "B", 6.5)
-            self.cell(inner - 10, 9, clean(title), new_x="LEFT", new_y="NEXT")
-            self.set_font("Noto", "", 8)
-            self.multi_cell(inner - 10, 10, clean(text), align="L", new_x="LMARGIN", new_y="NEXT")
+            self.set_x(MX + z(5))
+            self.font("B", 6.5)
+            self.cell(inner - z(10), z(9), clean(title), new_x="LEFT", new_y="NEXT")
+            self.font("", 8)
+            self.multi_cell(inner - z(10), z(10), clean(text), align="L", new_x="LMARGIN", new_y="NEXT")
             self.set_line_width(0.8)
-            self.rect(M, y - 2, inner, self.get_y() - y + 5)
-            self.set_y(self.get_y() + 3)
+            self.rect(MX, y - z(2), inner, self.get_y() - y + z(5))
+            self.set_y(self.get_y() + z(3))
 
         # coupon and footer
         if slip.coupon_title or slip.coupon_text:
-            self.set_y(self.get_y() + 6)
-            if self.will_page_break(40):
+            self.set_y(self.get_y() + z(6))
+            if self.will_page_break(z(40)):
                 self.add_page()
             y = self.get_y()
-            box_w = 84.0 if slip.coupon_title else 0.0
+            box_w = z(84) if slip.coupon_title else 0.0
             if slip.coupon_title:
                 self.set_line_width(1)
                 with self.local_context():
                     self.set_dash_pattern(dash=3, gap=2)
-                    self.rect(M, y, box_w, 30)
-                self.set_xy(M, y + 8)
-                self.set_font("Noto", "B", 11)
-                self.cell(box_w, 14, clean(slip.coupon_title), align="C")
-            self.set_xy(M + box_w + (8 if box_w else 0), y + 6)
-            self.set_font("Noto", "", 7.5)
-            self.multi_cell(inner - box_w - (8 if box_w else 0), 9.5, clean(slip.coupon_text), align="L",
+                    self.rect(MX, y, box_w, z(30))
+                self.set_xy(MX, y + z(8))
+                self.font("B", 11)
+                self.cell(box_w, z(14), clean(slip.coupon_title), align="C")
+            self.set_xy(MX + box_w + (z(8) if box_w else 0), y + z(6))
+            self.font("", 7.5)
+            self.multi_cell(inner - box_w - (z(8) if box_w else 0), z(9.5), clean(slip.coupon_text), align="L",
                             new_x="LMARGIN", new_y="NEXT")
-            self.set_y(max(self.get_y(), y + 32))
+            self.set_y(max(self.get_y(), y + z(32)))
         if slip.footer:
-            self.set_y(self.get_y() + 6)
-            self.set_font("Noto", "", 7)
-            self.multi_cell(inner, 9, clean(slip.footer), align="C", new_x="LMARGIN", new_y="NEXT")
+            self.set_y(self.get_y() + z(6))
+            self.font("", 7)
+            self.multi_cell(inner, z(9), clean(slip.footer), align="C", new_x="LMARGIN", new_y="NEXT")
 
     def item(self, item: SlipItem, show_price: bool):
-        inner = W - 2 * M
-        img_w = 36.0 if item.image else 0.0
-        right_w = 56.0
-        text_x = M + (img_w + 6 if img_w else 0)
-        text_w = inner - (text_x - M) - right_w - 4
+        z = self.z
+        inner = W - 2 * MX
+        img_w = z(36) if item.image else 0.0
+        right_w = z(56)
+        text_x = MX + (img_w + z(6) if img_w else 0)
+        text_w = inner - (text_x - MX) - right_w - z(4)
         title = clean(item.title)
-        self.set_font("Noto", "B", 7.5)
-        title_h = len(self.multi_cell(text_w, 9.5, title, dry_run=True, output="LINES", align="L")) * 9.5
-        need = max(img_w, title_h + 9.5 * len(item.options)) + 8
+        self.font("B", 7.5)
+        title_h = len(self.multi_cell(text_w, z(9.5), title, dry_run=True, output="LINES", align="L")) * z(9.5)
+        need = max(img_w, title_h + z(9.5) * len(item.options)) + z(8)
         if self.will_page_break(min(need, H - 4 * M)):
             self.add_page()
         y = self.get_y()
         if item.image:
-            self.image(io.BytesIO(item.image), x=M, y=y, w=img_w, h=img_w, keep_aspect_ratio=True)
+            self.image(io.BytesIO(item.image), x=MX, y=y, w=img_w, h=img_w, keep_aspect_ratio=True)
         self.set_xy(text_x, y)
-        self.multi_cell(text_w, 9.5, title, new_x="LEFT", new_y="NEXT", align="L")
-        self.set_font("Noto", "", 7.5)
+        self.multi_cell(text_w, z(9.5), title, new_x="LEFT", new_y="NEXT", align="L")
+        self.font("", 7.5)
         for opt in item.options:
             self.set_x(text_x)
-            self.multi_cell(text_w, 9.5, clean(opt), align="L", new_x="LEFT", new_y="NEXT")
+            self.multi_cell(text_w, z(9.5), clean(opt), align="L", new_x="LEFT", new_y="NEXT")
         bottom = max(self.get_y(), y + img_w)
-        self.set_xy(W - M - right_w, y)
+        self.set_xy(W - MX - right_w, y)
         if show_price and item.price is not None:
-            self.set_font("Noto", "B", 8)
-            self.cell(right_w, 10, f"{item.quantity} × ${item.price:,.2f}", align="R")
+            self.font("B", 8)
+            self.cell(right_w, z(10), f"{item.quantity} × ${item.price:,.2f}", align="R")
         else:
-            self.set_font("Noto", "B", 10)
-            self.cell(right_w, 12, f"Qty {item.quantity}", align="R")
-        self.set_y(bottom + 4)
+            self.font("B", 10)
+            self.cell(right_w, z(12), f"Qty {item.quantity}", align="R")
+        self.set_y(bottom + z(4))
         self.rule(0.4)
-        self.set_y(self.get_y() + 4)
+        self.set_y(self.get_y() + z(4))
 
 
 def lengths(shortest_in, longest_in) -> tuple[float, float]:
@@ -496,6 +513,24 @@ def draw_all(slips: list[Slip], logo: bytes | None, longest: float, heights: lis
     return pdf
 
 
+def fill_scale(slip: Slip, logo: bytes | None, target: float) -> float:
+    """The largest scale (1 to MAX_SCALE) at which the slip still fits on one label of the target
+    length; 1 when it doesn't fit even at normal size (it then runs onto more labels)."""
+    def fits(k: float) -> bool:
+        slip.scale = k
+        pdf = draw_all([slip], logo, target, None)
+        return pdf.pages_count == 1 and pdf.ends[0] + M + 1 <= target
+    if not fits(1.0):
+        return 1.0
+    lo, hi = 1.0, MAX_SCALE
+    if fits(hi):
+        return hi
+    for _ in range(6):                    # to within 1%
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if fits(mid) else (lo, mid)
+    return lo
+
+
 def layout(slips: list[Slip], logo_b64: str = "", shortest_in=4, longest_in=6) -> tuple[SlipPDF, list[float]]:
     """Draw the labels, each as long as its content (within the limits). Returns the PDF and the
     label lengths in points. If the second pass ever broke differently from the measured one, the
@@ -504,6 +539,8 @@ def layout(slips: list[Slip], logo_b64: str = "", shortest_in=4, longest_in=6) -
         raise SlipError("No orders to print.")
     logo = base64.b64decode(logo_b64) if logo_b64 else None
     shortest, longest = lengths(shortest_in, longest_in)
+    for slip in slips:
+        slip.scale = fill_scale(slip, logo, shortest)
     probe = draw_all(slips, logo, longest, None)
     heights = [min(longest, max(shortest, end + M + 1)) for end in probe.ends]
     pdf = draw_all(slips, logo, longest, heights)

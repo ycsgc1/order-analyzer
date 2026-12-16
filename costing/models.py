@@ -59,13 +59,14 @@ class ShopSettings(models.Model):
                                         help_text="e.g. Enter this coupon code at checkout: COMEBACK")
     slip_footer = models.TextField(blank=True, verbose_name="Footer note",
                                    help_text="Optional: a thank-you, a review request, your care instructions.")
-    slip_min_inches = models.DecimalField(max_digits=4, decimal_places=2, default=Decimal("4"),
+    slip_min_inches = models.DecimalField(max_digits=4, decimal_places=2, default=Decimal("6"),
                                           verbose_name="Shortest slip (inches)",
-                                          help_text="Each slip is cut to its content but never shorter than this.")
+                                          help_text="Short slips are drawn bigger to fill this length; longer ones "
+                                                    "are cut to their content. 6 (with longest 6) = 4 × 6 labels.")
     slip_max_inches = models.DecimalField(max_digits=4, decimal_places=2, default=Decimal("6"),
                                           verbose_name="Longest slip (inches)",
-                                          help_text="Past this a slip continues on a second label. Set both to 6 "
-                                                    "for fixed 4 × 6 labels.")
+                                          help_text="Past this a slip continues on another label. Make the shortest "
+                                                    "smaller only on continuous paper, where shorter slips save paper.")
     slip_photos = models.BooleanField(default=True, verbose_name="Item photos on slips")
     slip_gift_prices = models.BooleanField(default=False, verbose_name="Show prices on gift orders",
                                            help_text="Etsy hides them when the buyer marks the order as a gift.")

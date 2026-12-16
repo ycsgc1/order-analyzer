@@ -16,7 +16,7 @@ sabelmore-core as a TrueNAS custom app at **https://orders.sabelmore.com**, behi
 
 | Page | What it's for |
 |---|---|
-| **Orders** | Every Etsy order with revenue, Etsy's fees, costs, profit and margin, filterable by month. Open one for the full breakdown and to link its items. **Packing slips:** 4 in wide PDFs for a label printer, each as long as its content (4–6 in by default), with every field on Etsy's own slip: one order from its page, or tick orders on the Orders page (or take all unshipped). |
+| **Orders** | Every Etsy order with revenue, Etsy's fees, costs, profit and margin, filterable by month. Open one for the full breakdown and to link its items. **Packing slips:** 4 × 6 in label PDFs (short slips drawn bigger to fill the label; continuous paper can use shorter slips), with every field on Etsy's own slip: one order from its page, or tick orders on the Orders page (or take all unshipped). |
 | **Products** | One row per product (sizes inside, like Etsy) with its sales in any order window: orders, units, item sales, share, product profit, margin and pace (orders per 30 days on sale), sortable; plus price, unit cost and estimated margin. Open one for its sales by size, colour and month, its pace rank, and the cost breakdowns per size. |
 | **Supplies** | Things you buy. A purchase records quantity and the total paid including tax and shipping; the newest purchase sets the cost per unit. |
 | **Packaging** | The order kit (once per order) and packages: mailer or box, packing material, and a typical label cost. |

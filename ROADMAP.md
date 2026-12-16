@@ -126,6 +126,13 @@
   measure and then to draw, and falls back to full-length labels if the two ever differ. The Orders
   page has a tick box per order, "Tick the N to ship", and a Print button for the ticked ones.
 
+- **v0.9.3 (2026-12-15), slips fill the label:** short slips are drawn bigger (up to 1.5×) so they
+  fill the shortest length instead of leaving the label half empty; slips that don't fit at normal
+  size stay normal and continue on more labels. Default is now fixed 4 × 6 labels (shortest = longest
+  = 6 in; 0.9.2's untouched 4–6 setting moves to 6–6). The logo is larger and centred with the shop
+  name and Etsy address beneath it; side margins are wider. A thermal-friendly logo (strokes thickened
+  so the 203 dpi printer doesn't drop its hairlines) is in the logo kit.
+
 ## Next
 
 - [ ] **Pricing preview.** For a target margin at the sale price (e.g. 25% off), the regular price
