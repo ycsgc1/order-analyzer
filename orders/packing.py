@@ -41,6 +41,8 @@ INCH = 72.0
 M = 13.0                            # top and bottom margin
 MX = 16.0                           # side margins: label printers can't print right to the edge
 MAX_SCALE = 1.5                     # how much bigger a short slip may be drawn to fill its label
+MIN_SCALE = 0.8                     # how much smaller a one- or two-item slip may be drawn to fit one label
+SHRINK_ITEMS = 2                    # orders with more different items than this run onto more labels instead
 ZERO = Decimal("0")
 logging.getLogger("fontTools").setLevel(logging.WARNING)      # its font subsetting is chatty at INFO
 OFF_ETSY = {"check": "Check", "mo": "Money order", "bt": "Bank transfer", "other": "Other"}
@@ -360,7 +362,8 @@ class SlipPDF(FPDF):
         # (or the name in large type when there's no logo)
         top = self.get_y()
         if self.logo:
-            logo_w = min(inner * 0.82, z(44) * self.logo_aspect)
+            logo_h = z(44) * min(1.0, self.scale)          # a squeezed slip gives up logo first
+            logo_w = min(inner * 0.82, logo_h * self.logo_aspect)
             logo_h = logo_w / self.logo_aspect
             self.logo.seek(0)
             self.image(self.logo, x=(W - logo_w) / 2, y=top, w=logo_w, h=logo_h)
@@ -411,6 +414,8 @@ class SlipPDF(FPDF):
         # totals
         if slip.show_prices:
             self.set_y(self.get_y() + z(2))
+            if self.will_page_break(z(10) * len(slip.totals)):      # the totals stay together
+                self.add_page()
             for text, value, bold in slip.totals:
                 if self.will_page_break(z(10)):
                     self.add_page()
@@ -513,22 +518,39 @@ def draw_all(slips: list[Slip], logo: bytes | None, longest: float, heights: lis
     return pdf
 
 
-def fill_scale(slip: Slip, logo: bytes | None, target: float) -> float:
-    """The largest scale (1 to MAX_SCALE) at which the slip still fits on one label of the target
-    length; 1 when it doesn't fit even at normal size (it then runs onto more labels)."""
-    def fits(k: float) -> bool:
-        slip.scale = k
-        pdf = draw_all([slip], logo, target, None)
-        return pdf.pages_count == 1 and pdf.ends[0] + M + 1 <= target
-    if not fits(1.0):
-        return 1.0
-    lo, hi = 1.0, MAX_SCALE
-    if fits(hi):
+def largest(ok, lo: float, hi: float) -> float:
+    """The largest scale in [lo, hi] for which ok() holds, given that ok(lo) does (to within ~3%)."""
+    if ok(hi):
         return hi
-    for _ in range(6):                    # to within 1%
+    for _ in range(5):
         mid = (lo + hi) / 2
-        lo, hi = (mid, hi) if fits(mid) else (lo, mid)
+        lo, hi = (mid, hi) if ok(mid) else (lo, mid)
     return lo
+
+
+def fill_scale(slip: Slip, logo: bytes | None, shortest: float, longest: float) -> float:
+    """How big to draw a slip:
+    - short: as big as fits the shortest length (up to MAX_SCALE), so the label isn't half empty;
+    - one or two different items that don't fit one label: shrunk (down to MIN_SCALE) onto one;
+    - anything longer: as big as fits on as few labels as it needs at normal size."""
+    def drawn(k: float, length: float) -> SlipPDF:
+        slip.scale = k
+        return draw_all([slip], logo, length, None)
+
+    def one_label(length: float):
+        def ok(k: float) -> bool:
+            pdf = drawn(k, length)
+            return pdf.pages_count == 1 and pdf.ends[0] + M + 1 <= length
+        return ok
+
+    if one_label(shortest)(1.0):
+        return largest(one_label(shortest), 1.0, MAX_SCALE)
+    if longest > shortest and one_label(longest)(1.0):
+        return 1.0                                   # fits one label of in-between length as it is
+    if len(slip.items) <= SHRINK_ITEMS and one_label(longest)(MIN_SCALE):
+        return largest(one_label(longest), MIN_SCALE, 1.0)
+    labels = drawn(1.0, longest).pages_count
+    return largest(lambda k: drawn(k, longest).pages_count <= labels, 1.0, MAX_SCALE)
 
 
 def layout(slips: list[Slip], logo_b64: str = "", shortest_in=4, longest_in=6) -> tuple[SlipPDF, list[float]]:
@@ -540,7 +562,7 @@ def layout(slips: list[Slip], logo_b64: str = "", shortest_in=4, longest_in=6) -
     logo = base64.b64decode(logo_b64) if logo_b64 else None
     shortest, longest = lengths(shortest_in, longest_in)
     for slip in slips:
-        slip.scale = fill_scale(slip, logo, shortest)
+        slip.scale = fill_scale(slip, logo, shortest, longest)
     probe = draw_all(slips, logo, longest, None)
     heights = [min(longest, max(shortest, end + M + 1)) for end in probe.ends]
     pdf = draw_all(slips, logo, longest, heights)

@@ -133,6 +133,11 @@
   name and Etsy address beneath it; side margins are wider. A thermal-friendly logo (strokes thickened
   so the 203 dpi printer doesn't drop its hairlines) is in the logo kit.
 
+- **v0.9.4 (2026-12-16), two items on one label:** an order of one or two different items that
+  doesn't fit one label is drawn smaller (down to 80%, the logo shrinking first) to fit on one; an
+  order with more different items runs onto more labels instead, drawn as big as fits on that many
+  labels. The totals always stay together on one label.
+
 ## Next
 
 - [ ] **Pricing preview.** For a target margin at the sale price (e.g. 25% off), the regular price

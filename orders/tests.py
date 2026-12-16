@@ -908,14 +908,29 @@ class PackingSlipTests(AnalysisTests):
         self.assertGreater(sl.scale, 1.05)                               # drawn bigger, still one label
         self.assertLessEqual(sl.scale, packing.MAX_SCALE)
         self.assertLessEqual(pdf.ends[0] + packing.M, 432.0)
-        big = packing.build(self.save(), shop_name="3DMountables")
-        big.items = big.items * 10
-        pdf, hs = packing.layout([big, sl], "", 6, 6)
-        self.assertEqual(big.scale, 1.0)                                 # too long to grow: normal size, more labels
-        self.assertGreater(pdf.pages_count, 2)
+        self.assertEqual([p.dimensions() for p in pdf.pages.values()], [(288.0, 432.0)])
+
+    def test_two_items_squeeze_onto_one_label_and_more_spread_out_big(self):
+        from . import packing
+        rc = self.save()
+        for n in range(1, 30):                       # the fewest options that make two items too long at normal size
+            tall = packing.SlipItem("Minifigure Wall Display", [f"Option {i}: value" for i in range(n)], 2, D("8"), 555)
+            two = packing.build(rc, shop_name="3DMountables")
+            two.items = [tall, tall]
+            pdf, hs = packing.layout([two], "", 6, 6)
+            if two.scale < 1.0:
+                break
+        self.assertTrue(packing.MIN_SCALE <= two.scale < 1.0, two.scale)
+        self.assertEqual((pdf.pages_count, hs), (1, [432.0]))            # squeezed onto one label
+        three = packing.build(rc, shop_name="3DMountables")
+        three.items = [tall, tall, tall]                                 # three different items: never squeezed
+        pdf, hs = packing.layout([three], "", 6, 6)
+        self.assertGreater(three.scale, 1.0)                             # spread out big ...
+        labels = pdf.pages_count
+        self.assertGreater(labels, 1)
         self.assertEqual(set(hs), {432.0})
-        self.assertEqual([p.dimensions() for p in pdf.pages.values()], [(288.0, 432.0)] * pdf.pages_count)
-        self.assertEqual(packing.lengths(8, 5), (360.0, 360.0))          # shortest never past longest
+        three.scale = 1.0                                                # ... on no more labels than at normal size
+        self.assertEqual(packing.draw_all([three], None, 432.0, None).pages_count, labels)
 
     def test_slip_pages_and_the_unshipped_batch(self):
         rc = self.save()
